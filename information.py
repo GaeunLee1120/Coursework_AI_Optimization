@@ -1,0 +1,33 @@
+import numpy as np
+from collections import deque
+
+# window size M, state dimension 7
+# scene representation H_t: (M, 7) = (Δs, e_lat_opp, e_lat_ego, v_opp, v_ego, a_ego_prev, kappa)
+# H_t is used for Representation (GRU) to get h_t and z_O & (10,7)
+# [information type] past + current (ego_state, opp_state, a_ego_prev, kappa) are stored in HistoryBuffer
+# [coordination] scene-centric representation (ego_state is origin) is used for learning independent representation (now)
+
+class HistoryBuffer:
+    def __init__(self, cfg: InfoConfig):
+        self.M = cfg.M
+        self.buffer = deque(maxlen=cfg.M)
+
+    def push(self, ego_state, opp_state, a_ego_prev, kappa_lookahead):
+        z_t = np.array([
+            opp_state.s - ego_state.s,  # Δs
+            opp_state.e_lat,    # e_lat_opp
+            ego_state.e_lat,    # e_lat_ego
+            opp_state.v,        # v_opp
+            ego_state.v,        # v_ego
+            a_ego_prev,         # a_ego_prev
+            kappa_lookahead,    # kappa
+
+        ])
+        self.buffer.append(z_t)
+
+    def get_H(self):
+        # 부족하면 0-padding (에피소드 초반)
+        H = np.zeros((self.M, 7))
+        recent = list(self.buffer)
+        H[-len(recent):] = recent
+        return H  # (M, 7)
