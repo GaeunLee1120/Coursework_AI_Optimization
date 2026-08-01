@@ -1,5 +1,8 @@
 import numpy as np
 
+
+
+# [Generation] 5차 다항식 (General Quintic Polynomial) 관련 함수 
 def solve_quintic(state0, state_T, T):
     """
     state0, state_T: (pos, vel, acc)
