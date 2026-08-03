@@ -1,6 +1,8 @@
 import torch
 import torch.nn as nn
 
+from config import RepConfig
+
 #* [Encoder] GRU -> h_t, z_O (Learning independent representation), 목적 : 가변 길이 sequence -> fixed 크기 벡터
 # GRU (Gated Recurrent Unit)은 sequence data를 처리하는 RNN의 일종으로, 코드에서는 Sequence(H_t, 각 step 7차원)를
 # 입력받아 마지막 hidden state(h_n)로 압축한 뒤, 이걸 두 개의 head(h_t, z_0)로 나누어 표현을 학습한다.
@@ -8,7 +10,7 @@ import torch.nn as nn
 # LSTM처럼 별도의 cell state없이 hidden state 하나로 장기 의존성을 다루기 때문에 구조가 더 가볍다.
 
 # [Encoder Head] h_t : scene (상대 정체성 + ego_state + track) / z_O: opponent type (상대 행동 예측용)
-# [Encoder Dimension] hidden dimension: 64, h_dim: 32, z_o_dim: 16
+# [Encoder Dimension] hidden dimension(GRU가 각 타임스텝마다 유지·갱신하는 내부 상태 벡터): 64, h_dim: 32, z_o_dim: 16
 
 class Representation(nn.Module):
     def __init__(self, cfg: RepConfig, z_dim=7):

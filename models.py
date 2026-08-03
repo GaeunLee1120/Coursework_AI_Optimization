@@ -1,4 +1,14 @@
+import torch
+
+from config import InfoConfig, RepConfig, InferConfig, GenConfig
+from information import HistoryBuffer
+from representation import Representation
+from inference import Inference
+from generation import Generation
+
+
 class FrameworkV0Partial:
+    # Whole Flow Code
     """ Info -> Rep -> Inference / Generation (fork 구조) """
     def __init__(self):
         self.history = HistoryBuffer(InfoConfig())

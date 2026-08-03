@@ -1,6 +1,8 @@
 import numpy as np
 from collections import deque
 
+from config import InfoConfig
+
 # window size M, state dimension 7
 # scene representation H_t: (M, 7) = (Δs, e_lat_opp, e_lat_ego, v_opp, v_ego, a_ego_prev, kappa)
 # H_t is used for Representation (GRU) to get h_t and z_O & (10,7)
@@ -29,5 +31,6 @@ class HistoryBuffer:
         # 부족하면 0-padding (에피소드 초반)
         H = np.zeros((self.M, 7))
         recent = list(self.buffer)
-        H[-len(recent):] = recent
+        if recent:   #* 비어 있으면 H[-0:] 가 배열 전체를 가리켜 broadcast 에러가 남
+            H[-len(recent):] = recent
         return H  # (M, 7)
