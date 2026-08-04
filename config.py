@@ -1,6 +1,19 @@
 from dataclasses import dataclass, field
 import math
 
+# ============================================================
+# [0] 공통 상수 — Prediction 입출력 정규화에 쓰인다
+#     MLP는 입력 스케일에 민감하므로 (Δs ~ 10m, v ~ 10m/s, a ~ 4m/s^2, e_lat ~ 2m)
+#     대략 O(1)로 맞춰준다. 학습 안정성 목적이고 물리적 의미는 없다.
+# ============================================================
+@dataclass
+class NormConfig:
+    s_scale: float = 10.0     # 종방향 거리 [m]
+    e_scale: float = 2.0      # 횡방향 위치 [m] (track half_width)
+    v_scale: float = 10.0     # 속도 [m/s]
+    a_scale: float = 4.0      # 가속도 [m/s^2]
+
+
 @dataclass
 class InfoConfig:
     M: int = 10
@@ -14,9 +27,16 @@ class RepConfig:
 
 @dataclass
 class InferConfig:
-    belief_dim: int = 1 
-    K_samples: int = 1
-    beta: float = 0.05
+    """
+    belief_dim 이 2인 이유:
+      env의 숨은 성향(personality)이 연속 2차원 p = [p_aggr, p_block] 이기 때문.
+      belief는 '그 2차원 생성인자에 대한 사후분포'를 담아야 하므로 차원을 맞춰준다.
+      (VAE라 축이 정확히 일치하진 않지만, 표현할 수 있는 자유도는 같아야 한다.)
+    """
+    belief_dim: int = 2
+    K_samples: int = 1      # Inference recon loss에서 쓰는 rsample 수 (Prediction의 K와는 별개)
+    beta: float = 0.05      # KL weight
+    lambda_sup: float = 0.0 # >0 이면 belief.mean 을 실제 personality에 supervised로 정렬 (진단용, 기본 off)
 
 @dataclass
 class GenConfig:
@@ -27,6 +47,39 @@ class GenConfig:
     horizon: int = 18   # dt = 0.1s, horizon (18 steps) = 1.8s
     dt: float = 0.1     # 스텝 간격 (s) — quintic을 '초' 단위로 풀기 위해 필요
     max_lateral_accel: float = 3.0  # m/s^2, 물리 한계
+
+
+# ============================================================
+# [5] Prediction — belief + ego candidate -> opponent 반응 궤적 (multi-hypothesis)
+# ============================================================
+@dataclass
+class PredConfig:
+    """
+    Reaction model = MLP + positional encoding (가장 가벼운 sequence 디코더).
+      · Positional encoding : "지금이 k번째 step이다."라는 정보를 벡터로 변환해서 신경망에 알려주는 기법 (RNN없이 병렬 처리할 때, 순서 정보를 잃지 않기 위해 필요)
+      · MLP : Linear와 activation function을 여러 번 쌓아서 입력 -> 숨은 층 여러개-> 출력으로 만든 가장 기본적인 신경망
+      · 시간축을 RNN으로 풀지 않고, step index k를 embedding으로 넣어 T개 스텝을 '한 번에' 병렬 예측한다.
+      · 파라미터/연산이 적고 학습이 빠르며, 나중에 다른 메소드(GRU/Transformer)로 교체해도 I/O 는 그대로다.
+      · context encoder가 한번만 실행됨. [belief, opp_state, ego_trajectory] → MLP → ctx (128차원 벡터)
+      · per-step decoder가 T번 실행됨. 
+
+    다양성(K개 갈래)의 출처는 오직 belief 샘플링 하나뿐이다 (No Noise).
+      z_k ~ N(mu, sigma)  →  서로 다른 성향 가설  →  서로 다른 반응 궤적
+      EX) belief.sigma 가 작으면 K개가 겹치는 게 정상이다 (= 상대를 확신한다는 뜻).
+    """
+    K: int = 5              # 상대 반응 갈래 수 (multi-hypothesis)
+    horizon: int = 18       # GenConfig.horizon 과 반드시 동일
+    dt: float = 0.1
+    opp_ctx_dim: int = 4    # (Δs, e_lat_opp, v_opp, a_opp) — env.opp_next_obs() 와 같은 스키마
+
+    ctx_hidden: int = 128   # context encoder 출력 폭
+    pos_dim: int = 16       # step index embedding 차원
+    dec_hidden: int = 128   # per-step decoder 폭
+
+    use_past_pred: bool = False   # (optional) 과거에 예측했던 opponent trajectory를 추가 입력으로 쓸지
+    past_pred_dim: int = 32       # 위 옵션이 True일 때 인코딩 폭
+
+    wta: bool = False       # True면 winner-takes-all(best-of-K) loss, False면 K개 평균 loss
 
 
 # ============================================================
@@ -49,7 +102,7 @@ class TrackConfig:
 
 @dataclass
 class VehicleConfig:
-    """ Frenet 점질량 모델 (research_2는 Frenet 공간에서만 계획/시각화하므로 Cartesian 동역학 불필요) """
+    """ Frenet 점질량 모델  """
     max_accel: float = 4.0        # m/s^2
     max_decel: float = -6.0       # m/s^2
     max_lat_speed: float = 2.0    # m/s, 횡방향 최대 속도
@@ -58,30 +111,44 @@ class VehicleConfig:
     v_max: float = 18.0           # m/s
 
 
+# ============================================================
+# Opponent Type — continuous 2차원
+# ============================================================
 @dataclass
 class OppConfig:
     """
-    상대 성향(personality) 정의 — Inference가 추론해야 할 '정답 타입'의 원천.
-    marl_research/config.py 의 PersonalityConfig(aggressive/conservative/blocker)를
-    reward 계수가 아니라 '직접 행동을 만드는 scripted policy 파라미터'로 옮겨온 것.
+    ★ 변경점: 성향을 discrete(aggressive/conservative/blocker)'가 아니라, 
+      continuous vector p = [p_aggr, p_block] ∈ [0,1]^2 로 정의한다.
+
+      p_aggr  (종방향 축): 0 = 보수적(멀리 벌리고 느림) … 1 = 공격적(바짝 붙고 빠름)
+                          → gap_desired, v_target, accel_gain 을 동시에 움직인다.
+      p_block (횡방향 축): 0 = 블로킹 안 함(중앙 유지) … 1 = ego를 완전 미러링
+                          → block_gain 그 자체.
+
+      축을 종/횡으로 분리해둔 이유: belief가 두 인자를 disentangle 하기 쉬워지고,
+      "왜 이 축이 공격성인가"를 코드 한 줄로 설명할 수 있기 때문.
+
+    이 클래스는 이제 '성향 값'이 아니라 '성향 → 정책 파라미터 변환 범위'를 담는다.
     """
-    name: str = "neutral"
-    v_target: float = 10.0        # m/s, 목표 속도
-    gap_desired: float = 4.0      # m, ego와 유지하려는 종방향 간격 (작을수록 공격적)
-    lane_pref: float = 0.0        # m, 선호 횡위치 (0=중앙)
-    block_gain: float = 0.0       # ego의 e_lat을 얼마나 따라가며 막는지 (0=무시, 1=완전 미러링)
-    accel_gain: float = 1.0       # 속도 오차 → 가속 P게인
-    noise_std: float = 0.15       # 행동 노이즈 (같은 타입이라도 궤적이 매번 달라지도록)
+    # p_aggr = 0 일 때 ↔ p_aggr = 1 일 때
+    gap_desired_lo: float = 7.0    # p_aggr=0 : 7.0 m 벌린다 (conservative)
+    gap_desired_hi: float = 1.5    # p_aggr=1 : 1.5 m 까지 붙는다 (aggressive)
+    v_target_lo: float = 8.0
+    v_target_hi: float = 13.0
+    accel_gain_lo: float = 0.8
+    accel_gain_hi: float = 1.6
+
+    lane_pref: float = 0.0         # 선호 횡위치 — 이제 상수(0=중앙). 횡방향 성향은 p_block 이 전담한다.
+    noise_std: float = 0.0         # ★ No Noise. 재현성 있는 결정론적 상대. (>0 으로 두면 예전 동작)
 
 
-#* 3가지 사전 정의 성향 — Inference의 belief가 구분해내야 할 대상
-PERSONALITIES = {
-    "aggressive":   OppConfig(name="aggressive",   v_target=13.0, gap_desired=1.5,
-                              lane_pref=-1.0, block_gain=0.2, accel_gain=1.6, noise_std=0.25),
-    "conservative": OppConfig(name="conservative", v_target=8.0,  gap_desired=7.0,
-                              lane_pref=0.0,  block_gain=0.0, accel_gain=0.8, noise_std=0.10),
-    "blocker":      OppConfig(name="blocker",      v_target=10.5, gap_desired=3.0,
-                              lane_pref=0.0,  block_gain=0.9, accel_gain=1.2, noise_std=0.15),
+#* 사전 정의 성향 = 연속 공간 위의 '대표 좌표'일 뿐. 라벨링/시각화/디버깅용이고,
+#  학습 데이터는 p ~ U[0,1]^2 로 연속 샘플링한다.
+PERSONALITY_PRESETS = {
+    "conservative": (0.05, 0.00),
+    "neutral":      (0.50, 0.30),
+    "aggressive":   (0.95, 0.20),
+    "blocker":      (0.50, 0.90),
 }
 
 

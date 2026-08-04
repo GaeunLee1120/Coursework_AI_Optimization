@@ -49,11 +49,24 @@ class GenerationLayer:
 
 
 class PredictionLayer:
-    """ Prediction의 opponent 예측 후보 (다중모드) """
-    def draw(self, ax, opp_predictions: List[np.ndarray], mode_probs: Optional[List[float]] = None):
-        for i, τ in enumerate(opp_predictions):
-            alpha = mode_probs[i] if mode_probs is not None else 0.5
-            ax.plot(τ[:,0], τ[:,1], color='orange', linewidth=1.2, alpha=min(alpha,1.0))
+    """
+    [5] Prediction의 opponent 반응 궤적 (multi-hypothesis)
+      입력은 (K, T, 2) 배열 또는 (T,2) 리스트 둘 다 받는다.
+      K개 갈래는 옅게, 그 평균은 진하게 그린다 — 갈래가 얼마나 벌어졌는지가 곧 불확실성이다.
+    """
+    def draw(self, ax, opp_predictions, mode_probs=None):
+        arr = np.asarray(opp_predictions)
+        if arr.ndim == 2:
+            arr = arr[None, ...]
+        for i, τ in enumerate(arr):
+            alpha = mode_probs[i] if mode_probs is not None else 0.45
+            ax.plot(τ[:, 0], τ[:, 1], color='orange', linewidth=1.1,
+                    alpha=min(alpha, 1.0),
+                    label='opp pred (K)' if i == 0 else None)
+        if len(arr) > 1:
+            m = arr.mean(axis=0)
+            ax.plot(m[:, 0], m[:, 1], color='darkorange', linewidth=2.2,
+                    zorder=3, label='pred mean')
 
 
 class DecisionLayer:

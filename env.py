@@ -21,8 +21,8 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from config import TrackConfig, VehicleConfig, OppConfig, SimConfig, PERSONALITIES
-
+from config import (TrackConfig, VehicleConfig, OppConfig, SimConfig,
+                    PERSONALITY_PRESETS)
 
 # ============================================================
 # 1. Track — Frenet 전용
@@ -49,12 +49,12 @@ class FrenetTrack:
         self._kappa_curve = 1.0 / R
 
         #* 시각화용 centerline: Frenet 뷰이므로 (s, 0). visualization.TrackLayer가 그대로 쓴다.
-        #  n_laps_visual 바퀴치를 미리 만들어둬서 s가 누적돼도 그림이 끊기지 않게 한다.
+        # n_laps_visual 바퀴치를 미리 만들어둬서 s가 누적돼도 그림이 끊기지 않게 한다.
         s_max = self.length * cfg.n_laps_visual
         s_grid = np.arange(0.0, s_max, cfg.centerline_ds)
         self.centerline = np.stack([s_grid, np.zeros_like(s_grid)], axis=1)  # (N, 2)
 
-    #! 특정 s에서의 곡률 (s는 자동으로 wrap)
+    # Track Setting : 특정 s에서의 곡률 (s는 자동으로 wrap)
     def get_curvature(self, s: float) -> float:
         s = s % self.length
         if s < self._b1:
@@ -65,17 +65,18 @@ class FrenetTrack:
             return 0.0
         return self._kappa_curve
 
-    #! HistoryBuffer에 들어가는 kappa — '지금'이 아니라 zeta[m] 앞의 곡률을 본다 (예견 정보)
+    # HistoryBuffer에 들어가는 kappa — '지금'이 아니라 zeta[m] 앞의 곡률을 본다 (prediction)
     def lookahead_curvature(self, s: float, zeta: float = 5.0) -> float:
         return self.get_curvature(s + zeta)
 
-    #! 트랙이 닫힌 루프이므로 Δs는 wrap 해서 [-L/2, L/2)로 계산
+    # 트랙이 닫힌 루프이므로 Δs는 wrap 해서 [-L/2, L/2)로 계산
     def delta_s(self, s_from: float, s_to: float) -> float:
         d = (s_to - s_from) % self.length
         if d > self.length / 2:
             d -= self.length
         return d
 
+    # 차선 밖으로 나갔는지 여부 (e_lat > half_width)
     def is_off_track(self, e_lat: float) -> bool:
         return abs(e_lat) > self.half_width
 
@@ -91,7 +92,7 @@ class VehicleState:
     v: float = 0.0       # 종방향 속도 [m/s]
     a: float = 0.0       # 종방향 가속도 [m/s^2] (quintic 초기조건에 필요)
 
-
+# Vehicle Dynamics
 class FrenetVehicle:
     """
     종방향: v += a*dt, s += v*dt  (a는 명령값을 그대로, 물리 한계로만 clip)
@@ -129,15 +130,51 @@ class FrenetVehicle:
 
 
 # ============================================================
-# 3. Opponent policy — 성향별 scripted 정책
+# 3. Opponent policy — 연속 성향(personality) 기반 scripted 정책
 #    ★ 이게 Inference가 추론해야 할 '숨은 타입'의 실체다.
-#      같은 상황이라도 성향이 다르면 다른 궤적이 나와야 z_O가 성향 정보를 담게 된다.
+#
+#    [변경점] 예전에는 PERSONALITIES 딕셔너리에서 이름표 하나를 골라
+#    (gap_desired=1.5 / block_gain=0.9 …) 같은 고정 상수 묶음을 통째로 가져왔다.
+#    → 성향이 3개 점으로 이산화돼 있어서, belief가 배울 수 있는 것도 '3분류'뿐이었다.
+#
+#    지금은 성향이 연속 벡터 p = [p_aggr, p_block] ∈ [0,1]^2 이고,
+#    act() 안에서 p → (gap_desired, v_target, accel_gain, block_gain) 으로 선형 보간된다.
+#    같은 코드가 p=(0.05,0.0)이면 conservative처럼, p=(0.95,0.2)면 aggressive처럼 굴러간다.
 # ============================================================
+def _lerp(lo: float, hi: float, t: float) -> float:
+    return lo + (hi - lo) * t
+
+
 class OpponentPolicy:
-    def __init__(self, cfg: OppConfig, track: FrenetTrack, rng: np.random.Generator):
+    """
+    personality p = [p_aggr, p_block] ∈ [0,1]^2
+      p_aggr  → 종방향: gap_desired ↓, v_target ↑, accel_gain ↑   (클수록 공격적)
+      p_block → 횡방향: block_gain                                  (클수록 ego를 미러링)
+
+    ★ 공격성의 정의가 코드 안에 명시적으로 박혀 있는 지점이 아래 gap_desired / block_gain 두 줄이다.
+      (예전 코드에서는 이 값이 config 상수라 '어떤 축이 공격성인지'가 코드에 안 드러났다.)
+    """
+
+    def __init__(self,
+                 cfg: OppConfig,
+                 track: FrenetTrack,
+                 rng: np.random.Generator,
+                 personality: Optional[np.ndarray] = None):
         self.cfg = cfg
         self.track = track
         self.rng = rng
+
+        if personality is None:
+            personality = np.array([0.5, 0.5], dtype=np.float32)
+        self.p = np.clip(np.asarray(personality, dtype=np.float32), 0.0, 1.0)
+
+        #* p → 정책 파라미터 (에피소드 내내 고정이므로 __init__에서 한 번만 계산)
+        p_aggr, p_block = float(self.p[0]), float(self.p[1])
+        self.gap_desired = _lerp(cfg.gap_desired_lo, cfg.gap_desired_hi, p_aggr)  # 공격적일수록 작게
+        self.v_target    = _lerp(cfg.v_target_lo,    cfg.v_target_hi,    p_aggr)
+        self.accel_gain  = _lerp(cfg.accel_gain_lo,  cfg.accel_gain_hi,  p_aggr)
+        self.block_gain  = p_block                                                # 그대로 [0,1]
+        self.lane_pref   = cfg.lane_pref
 
     def act(self, opp: VehicleState, ego: VehicleState) -> Tuple[float, float]:
         """ return (a_cmd, e_lat_target) """
@@ -145,10 +182,10 @@ class OpponentPolicy:
         gap = self.track.delta_s(ego.s, opp.s)   # >0 이면 상대가 앞
 
         #* 종방향: 목표속도 추종 + 원하는 간격(gap_desired) 유지
-        #  aggressive는 gap_desired가 작아 ego에 바짝 붙고, conservative는 크게 벌린다.
-        a_speed = c.accel_gain * (c.v_target - opp.v)
-        if 0.0 < gap < c.gap_desired:        # 앞서 있지만 너무 가까움 → 살짝 가속해 떨어짐
-            a_gap = 0.5 * (c.gap_desired - gap)
+        #  p_aggr가 크면 gap_desired가 작아 ego에 바짝 붙고, 작으면 크게 벌린다.
+        a_speed = self.accel_gain * (self.v_target - opp.v)
+        if 0.0 < gap < self.gap_desired:     # 앞서 있지만 너무 가까움 → 살짝 가속해 떨어짐
+            a_gap = 0.5 * (self.gap_desired - gap)
         elif gap <= 0.0:                     # 추월당함 → 따라붙기
             a_gap = 0.8 * min(-gap, 3.0)
         else:
@@ -156,14 +193,27 @@ class OpponentPolicy:
         a_cmd = a_speed + a_gap
 
         #* 횡방향: 선호 라인 + blocking (ego의 e_lat을 따라가 진로를 막음)
-        #  blocker는 block_gain이 커서 ego를 미러링하고, conservative는 0이라 중앙만 지킨다.
-        e_target = (1.0 - c.block_gain) * c.lane_pref + c.block_gain * ego.e_lat
+        e_target = (1.0 - self.block_gain) * self.lane_pref + self.block_gain * ego.e_lat
 
-        #* 노이즈 — 같은 타입이라도 궤적이 매번 달라져야 belief가 '평균적 성향'을 학습한다
-        a_cmd += self.rng.normal(0.0, c.noise_std)
-        e_target += self.rng.normal(0.0, c.noise_std * 0.5)
+        #* No Noise — noise_std=0 이 기본. (>0으로 두면 예전처럼 궤적이 매번 흔들린다)
+        if c.noise_std > 0.0:
+            a_cmd += self.rng.normal(0.0, c.noise_std)
+            e_target += self.rng.normal(0.0, c.noise_std * 0.5)
         return float(a_cmd), float(e_target)
 
+
+#! 이름표 → 연속 좌표. 학습엔 안 쓰고 시각화/평가 편의용.
+def personality_from_name(name: str) -> np.ndarray:
+    if name not in PERSONALITY_PRESETS:
+        raise KeyError(f"unknown preset '{name}'. choose from {list(PERSONALITY_PRESETS)}")
+    return np.array(PERSONALITY_PRESETS[name], dtype=np.float32)
+
+
+#! 연속 좌표 → 가장 가까운 이름표. 로그 찍을 때만 쓴다 (정보 손실 있음).
+def nearest_preset_name(p: np.ndarray) -> str:
+    p = np.asarray(p, dtype=np.float32)
+    return min(PERSONALITY_PRESETS,
+               key=lambda k: float(np.linalg.norm(p - np.array(PERSONALITY_PRESETS[k]))))
 
 # ============================================================
 # 4. Ego 정책 — Decision layer의 임시 stand-in
@@ -223,12 +273,26 @@ class RacingEnv:
         self.t = 0
         self.a_ego_prev = 0.0
 
-    #!🌟 RESET — opp_type을 안 주면 3가지 성향 중 무작위 (= 매 에피소드 숨은 타입이 바뀜)
-    def reset(self, opp_type: Optional[str] = None, seed: Optional[int] = None):
+    #!🌟 RESET — 이제 성향은 '3개 중 하나'가 아니라 [0,1]^2 연속 좌표다.
+    #   opp_personality를 안 주면 U[0,1]^2 에서 새로 뽑는다 (= 매 에피소드 숨은 성향이 바뀜).
+    #   opp_type(문자열)은 하위호환용: preset 좌표로 변환해서 넣어준다.
+    def reset(self,
+              opp_personality: Optional[np.ndarray] = None,
+              opp_type: Optional[str] = None,
+              seed: Optional[int] = None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-        self.opp_type = opp_type or str(self.rng.choice(list(PERSONALITIES.keys())))
-        self.opp_policy = OpponentPolicy(PERSONALITIES[self.opp_type], self.track, self.rng)
+
+        if opp_personality is not None:
+            p = np.clip(np.asarray(opp_personality, dtype=np.float32), 0.0, 1.0)
+        elif opp_type is not None:
+            p = personality_from_name(opp_type)
+        else:
+            p = self.rng.uniform(0.0, 1.0, size=2).astype(np.float32)
+
+        self.opp_personality = p
+        self.opp_type = nearest_preset_name(p)          # 로그/시각화용 근사 이름표
+        self.opp_policy = OpponentPolicy(self.opp_cfg, self.track, self.rng, personality=p)
 
         self.ego.reset(self.cfg.ego_s0, self.cfg.ego_v0)
         self.opp.reset(self.cfg.opp_s0, self.cfg.opp_v0)
@@ -280,3 +344,8 @@ class RacingEnv:
             self.opp.state.v,
             self.opp.state.a,
         ], dtype=np.float32)
+
+    #! Prediction의 시작조건 — opp_next_obs()와 완전히 같은 4차원 스키마다.
+    #  (같은 값이 "belief가 맞춰야 할 recon target"이자 "반응궤적 예측의 시작점"으로 두 번 쓰인다)
+    def opp_ctx(self) -> np.ndarray:
+        return self.opp_next_obs()
