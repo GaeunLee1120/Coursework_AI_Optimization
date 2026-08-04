@@ -108,7 +108,7 @@ class FrenetVehicle:
         self.state = VehicleState(s=s0, e_lat=e_lat0, v=v0, a=0.0)
         self.e_lat_target = e_lat0
 
-    #!🌟 STEP — a_cmd [m/s^2], e_lat_target [m] 를 받아 dt만큼 전진
+    #!🌟 STEP — a_cmd [m/s^2], e_lat_target [m]를 받아 dt만큼 전진
     def step(self, a_cmd: float, e_lat_target: float, dt: float) -> VehicleState:
         c = self.cfg
         st = self.state
@@ -133,35 +133,93 @@ class FrenetVehicle:
 #    ★ 이게 Inference가 추론해야 할 '숨은 타입'의 실체다.
 #      같은 상황이라도 성향이 다르면 다른 궤적이 나와야 z_O가 성향 정보를 담게 된다.
 # ============================================================
+# class OpponentPolicy:
+#     def __init__(self, cfg: OppConfig, track: FrenetTrack, rng: np.random.Generator):
+#         self.cfg = cfg
+#         self.track = track
+#         self.rng = rng
+
+#     def act(self, opp: VehicleState, ego: VehicleState) -> Tuple[float, float]:
+#         """ return (a_cmd, e_lat_target) """
+#         c = self.cfg
+#         gap = self.track.delta_s(ego.s, opp.s)   # >0 이면 상대가 앞
+
+#         #* 종방향: 목표속도 추종 + 원하는 간격(gap_desired) 유지
+#         #  aggressive는 gap_desired가 작아 ego에 바짝 붙고, conservative는 크게 벌린다.
+#         a_speed = c.accel_gain * (c.v_target - opp.v)
+#         if 0.0 < gap < c.gap_desired:        # 앞서 있지만 너무 가까움 → 살짝 가속해 떨어짐
+#             a_gap = 0.5 * (c.gap_desired - gap)
+#         elif gap <= 0.0:                     # 추월당함 → 따라붙기
+#             a_gap = 0.8 * min(-gap, 3.0)
+#         else:
+#             a_gap = 0.0
+#         a_cmd = a_speed + a_gap
+
+#         #* 횡방향: 선호 라인 + blocking (ego의 e_lat을 따라가 진로를 막음)
+#         #  blocker는 block_gain이 커서 ego를 미러링하고, conservative는 0이라 중앙만 지킨다.
+#         e_target = (1.0 - c.block_gain) * c.lane_pref + c.block_gain * ego.e_lat
+
+#         #* 노이즈 — 같은 타입이라도 궤적이 매번 달라져야 belief가 '평균적 성향'을 학습한다
+#         a_cmd += self.rng.normal(0.0, c.noise_std)
+#         e_target += self.rng.normal(0.0, c.noise_std * 0.5)
+#         return float(a_cmd), float(e_target)
 class OpponentPolicy:
-    def __init__(self, cfg: OppConfig, track: FrenetTrack, rng: np.random.Generator):
+    """
+    discrete 정책이 아닌, continuous personality vector를 받는 정책
+    
+    personality: (gap_desire_factor, block_gain_factor, ...) 형태
+    - 각 factor는 [0, 1]로 정규화됨
+    - gap_desire_factor=0 → 매우 공격적 (gap_desired 작음)
+    - gap_desire_factor=1 → 매우 보수적 (gap_desired 큼)
+    - block_gain_factor=0 → 블로킹 안 함
+    - block_gain_factor=1 → 극도로 블로킹
+    """
+    
+    def __init__(self, 
+                 cfg: OppConfig, 
+                 track: FrenetTrack, 
+                 rng: np.random.Generator,
+                 personality: np.ndarray = None):  # ← NEW
         self.cfg = cfg
         self.track = track
         self.rng = rng
-
+        
+        # personality ∈ ℝ^2 (최소한)
+        if personality is None:
+            personality = np.array([0.5, 0.5])  # neutral
+        self.personality = np.clip(personality, 0.0, 1.0)
+    
     def act(self, opp: VehicleState, ego: VehicleState) -> Tuple[float, float]:
-        """ return (a_cmd, e_lat_target) """
         c = self.cfg
-        gap = self.track.delta_s(ego.s, opp.s)   # >0 이면 상대가 앞
-
-        #* 종방향: 목표속도 추종 + 원하는 간격(gap_desired) 유지
-        #  aggressive는 gap_desired가 작아 ego에 바짝 붙고, conservative는 크게 벌린다.
+        gap = self.track.delta_s(ego.s, opp.s)
+        
+        # gap_desired를 personality에서 유도
+        gap_des_min = 2.0   # 극도로 공격적
+        gap_des_max = 10.0  # 극도로 보수적
+        gap_desired = gap_des_min + self.personality[0] * (gap_des_max - gap_des_min)
+        # personality[0]=0 → gap_desired=2.0 (aggressive)
+        # personality[0]=1 → gap_desired=10.0 (conservative)
+        
+        # 종방향 동일
         a_speed = c.accel_gain * (c.v_target - opp.v)
-        if 0.0 < gap < c.gap_desired:        # 앞서 있지만 너무 가까움 → 살짝 가속해 떨어짐
-            a_gap = 0.5 * (c.gap_desired - gap)
-        elif gap <= 0.0:                     # 추월당함 → 따라붙기
+        if 0.0 < gap < gap_desired:
+            a_gap = 0.5 * (gap_desired - gap)
+        elif gap <= 0.0:
             a_gap = 0.8 * min(-gap, 3.0)
         else:
             a_gap = 0.0
         a_cmd = a_speed + a_gap
-
-        #* 횡방향: 선호 라인 + blocking (ego의 e_lat을 따라가 진로를 막음)
-        #  blocker는 block_gain이 커서 ego를 미러링하고, conservative는 0이라 중앙만 지킨다.
-        e_target = (1.0 - c.block_gain) * c.lane_pref + c.block_gain * ego.e_lat
-
-        #* 노이즈 — 같은 타입이라도 궤적이 매번 달라져야 belief가 '평균적 성향'을 학습한다
+        
+        # block_gain도 personality에서 유도
+        block_gain = self.personality[1]  # [0, 1] 직접 사용
+        
+        # 횡방향
+        e_target = (1.0 - block_gain) * c.lane_pref + block_gain * ego.e_lat
+        
+        # 노이즈 (지금은 작게)
         a_cmd += self.rng.normal(0.0, c.noise_std)
         e_target += self.rng.normal(0.0, c.noise_std * 0.5)
+        
         return float(a_cmd), float(e_target)
 
 
@@ -223,18 +281,46 @@ class RacingEnv:
         self.t = 0
         self.a_ego_prev = 0.0
 
-    #!🌟 RESET — opp_type을 안 주면 3가지 성향 중 무작위 (= 매 에피소드 숨은 타입이 바뀜)
-    def reset(self, opp_type: Optional[str] = None, seed: Optional[int] = None):
+    # #!🌟 RESET — opp_type을 안 주면 3가지 성향 중 무작위 (= 매 에피소드 숨은 타입이 바뀜)
+    # def reset(self, opp_type: Optional[str] = None, seed: Optional[int] = None):
+    #     if seed is not None:
+    #         self.rng = np.random.default_rng(seed)
+    #     self.opp_type = opp_type or str(self.rng.choice(list(PERSONALITIES.keys())))
+    #     self.opp_policy = OpponentPolicy(PERSONALITIES[self.opp_type], self.track, self.rng)
+
+    #     self.ego.reset(self.cfg.ego_s0, self.cfg.ego_v0)
+    #     self.opp.reset(self.cfg.opp_s0, self.cfg.opp_v0)
+    #     self.t = 0
+    #     self.a_ego_prev = 0.0
+    #     return self._obs()
+    def reset(self, opp_personality: Optional[np.ndarray] = None, seed: Optional[int] = None):
+        """
+        opp_personality: np.array([gap_factor, block_factor])  ∈ [0, 1]^2
+        만약 None이면 무작위 샘플링
+        """
         if seed is not None:
             self.rng = np.random.default_rng(seed)
-        self.opp_type = opp_type or str(self.rng.choice(list(PERSONALITIES.keys())))
-        self.opp_policy = OpponentPolicy(PERSONALITIES[self.opp_type], self.track, self.rng)
-
+        
+        if opp_personality is None:
+            # 무작위 샘플링 (3가지 discrete와는 달리, continuous 공간에서)
+            opp_personality = self.rng.uniform(0.0, 1.0, size=2)
+        
+        self.opp_type = "continuous"  # discrete 대신 continuous로 표시
+        self.opp_personality = opp_personality  # ← 저장 (Inference가 추론할 정보)
+        
+        self.opp_policy = OpponentPolicy(
+            OppConfig(),  # 기본 config
+            self.track,
+            self.rng,
+            personality=opp_personality  # ← NEW
+        )
+        
         self.ego.reset(self.cfg.ego_s0, self.cfg.ego_v0)
         self.opp.reset(self.cfg.opp_s0, self.cfg.opp_v0)
         self.t = 0
         self.a_ego_prev = 0.0
         return self._obs()
+
 
     #!🌟 STEP — ego 행동은 (a_cmd, e_lat_target). Decision layer가 생기면 거기서 넘어온다.
     def step(self, a_ego: float, e_lat_target_ego: float):
@@ -271,8 +357,7 @@ class RacingEnv:
         return ds < self.cfg.collision_dist and de < self.cfg.collision_dist
 
     #! Inference의 recon target — decoder(Linear(belief_dim, 4))가 맞춰야 할 '상대의 다음 관측' 4차원.
-    #  inference.py 주석에는 (x,y,θ,v)로 적혀 있지만 research_2는 Frenet이므로
-    #  (Δs, e_lat_opp, v_opp, a_opp)로 정의한다.  ← inference.py 주석도 나중에 통일할 것
+    # (Δs, e_lat_opp, v_opp, a_opp)
     def opp_next_obs(self) -> np.ndarray:
         return np.array([
             self.track.delta_s(self.ego.state.s, self.opp.state.s),

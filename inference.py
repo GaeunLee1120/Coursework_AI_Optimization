@@ -20,7 +20,7 @@ class Inference(nn.Module):
         )
 
         #* belief가 opponent의 next observation을 얼마나 잘 reconstruction하는지 평가하는 Linear Network(decoder)
-        " Input 1 -> Linear -> Output 4 (x,y,θ,v) "
+        " Input 1 -> Linear -> Output 4 (Δs, e_lat_opp, v_opp, a_opp) "
         self.decoder = nn.Linear(cfg.belief_dim, 4)  # z -> 상대 다음 관측 예측 (recon용)
 
         #* KL Loss weight
