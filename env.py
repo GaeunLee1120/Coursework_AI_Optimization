@@ -164,6 +164,7 @@ class OpponentPolicy:
         self.track = track
         self.rng = rng
 
+
         if personality is None:
             personality = np.array([0.5, 0.5], dtype=np.float32)
         self.p = np.clip(np.asarray(personality, dtype=np.float32), 0.0, 1.0)
@@ -260,8 +261,10 @@ class RacingEnv:
     def __init__(self,
                  sim_cfg: Optional[SimConfig] = None,
                  track_cfg: Optional[TrackConfig] = None,
-                 veh_cfg: Optional[VehicleConfig] = None):
+                 veh_cfg: Optional[VehicleConfig] = None,
+                 opp_cfg: Optional[OppConfig] = None):
         self.cfg = sim_cfg or SimConfig()
+        self.opp_cfg = opp_cfg or OppConfig()  
         self.track = FrenetTrack(track_cfg or TrackConfig())
         vcfg = veh_cfg or VehicleConfig()
         self.ego = FrenetVehicle(vcfg, self.track)
@@ -269,6 +272,7 @@ class RacingEnv:
         self.rng = np.random.default_rng(self.cfg.seed)
 
         self.opp_policy: Optional[OpponentPolicy] = None
+        self.opp_personality: Optional[np.ndarray] = None 
         self.opp_type: Optional[str] = None
         self.t = 0
         self.a_ego_prev = 0.0
@@ -312,6 +316,7 @@ class RacingEnv:
         self.t += 1
 
         info = {
+            "opp_personality": self.opp_personality, 
             "opp_type": self.opp_type,
             "collision": self._check_collision(),
             "off_track": self.track.is_off_track(self.ego.state.e_lat),
