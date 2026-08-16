@@ -1,18 +1,6 @@
 from dataclasses import dataclass, field
 import math
 
-# ============================================================
-# [0] 공통 상수 — Prediction 입출력 정규화에 쓰인다
-#     MLP는 입력 스케일에 민감하므로 (Δs ~ 10m, v ~ 10m/s, a ~ 4m/s^2, e_lat ~ 2m)
-#     대략 O(1)로 맞춰준다. 학습 안정성 목적이고 물리적 의미는 없다.
-# ============================================================
-@dataclass
-class NormConfig:
-    s_scale: float = 10.0     # 종방향 거리 [m]
-    e_scale: float = 2.0      # 횡방향 위치 [m] (track half_width)
-    v_scale: float = 10.0     # 속도 [m/s]
-    a_scale: float = 4.0      # 가속도 [m/s^2]
-
 
 @dataclass
 class InfoConfig:
@@ -34,7 +22,7 @@ class InferConfig:
       (VAE라 축이 정확히 일치하진 않지만, 표현할 수 있는 자유도는 같아야 한다.)
     """
     belief_dim: int = 2
-    K_samples: int = 1      # Inference recon loss에서 쓰는 rsample 수 (Prediction의 K와는 별개)
+    K: int = 5              # reparameterize()가 뽑는 belief 샘플 수
     beta: float = 0.05      # KL weight
     lambda_sup: float = 0.0 # >0 이면 belief.mean 을 실제 personality에 supervised로 정렬 (진단용, 기본 off)
 
@@ -76,11 +64,6 @@ class PredConfig:
     pos_dim: int = 16       # step index embedding 차원
     dec_hidden: int = 128   # per-step decoder 폭
 
-    use_past_pred: bool = False   # (optional) 과거에 예측했던 opponent trajectory를 추가 입력으로 쓸지
-    past_pred_dim: int = 32       # 위 옵션이 True일 때 인코딩 폭
-
-    wta: bool = False       # True면 winner-takes-all(best-of-K) loss, False면 K개 평균 loss
-
 
 # ============================================================
 # [Env] 아래부터는 시뮬레이션 환경용 config
@@ -88,12 +71,17 @@ class PredConfig:
 
 @dataclass
 class TrackConfig:
-    """ Oval track: 직선 2개 + 반원 2개 (marl_research/env.py 의 OvalTrack 구조를 Frenet 전용으로 축약) """
-    width: float = 4.0            # m, 전체 폭 (±2.0m) — GenConfig.lateral_offsets(±1.5)가 들어갈 수 있어야 함
-    straight_length: float = 30.0 # m, 직선 구간 길이
-    curve_radius: float = 12.0    # m, 반원 반지름
+    """
+    shape="oval"     : 직선 2개 + 반원 2개 (marl_research/env.py 의 OvalTrack 구조를 Frenet 전용으로 축약)
+    shape="straight" : 곡률 없는 단순 직선 트랙. straight_track_length가 전체 길이 (wrap 안 함, 랩 개념 없음)
+    """
+    shape: str = "oval"           # "oval" | "straight" — env.make_track()이 이 값으로 트랙을 고른다
+    width: float = 8.0            # m, 전체 폭 (±4.0m) — GenConfig.lateral_offsets(±1.5)가 들어갈 수 있어야 함
+    straight_length: float = 30.0 # m, oval의 직선 구간 길이
+    curve_radius: float = 12.0    # m, oval의 반원 반지름
+    straight_track_length: float = 800.0  # m, shape="straight"일 때 전체 트랙 길이
     centerline_ds: float = 0.1    # m, centerline 샘플링 간격
-    n_laps_visual: int = 3        # 시각화용 centerline을 몇 바퀴치 미리 만들어둘지
+    n_laps_visual: int = 3        # 시각화용 centerline을 몇 바퀴치 미리 만들어둘지 (oval 전용)
 
     @property
     def track_length(self) -> float:

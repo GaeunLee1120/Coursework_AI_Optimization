@@ -2,7 +2,7 @@
 env.py — research_2 전용 Frenet 레이싱 시뮬레이터
 
 marl_research/env.py 의 OvalTrack / Vehicle / PersonalityConfig 구조를 참고하되,
-research_2는 Generation~Decision이 전부 Frenet (s, e_lat) 공간에서 돌아가므로
+research_2는 Generation ~ Decision이 전부 Frenet (s, e_lat) 공간에서 돌아가므로
 Cartesian 동역학(Pacejka + RK4)과 KDTree 변환은 걷어내고 Frenet 점질량으로 축약했다.
 
 Components
@@ -54,6 +54,69 @@ class FrenetTrack:
         s_grid = np.arange(0.0, s_max, cfg.centerline_ds)
         self.centerline = np.stack([s_grid, np.zeros_like(s_grid)], axis=1)  # (N, 2)
 
+        self._build_cartesian_centerline()
+
+    # ------------------------------------------------------------
+    # Cartesian(x, y) 오벌 형상 — marl_research/env.py의 OvalTrack._build_centerline를
+    # Frenet 전용으로 축약한 버전. cartesian_to_frenet(KDTree)는 필요 없으므로 뺐고,
+    # 반대 방향(s, e_lat) -> (x, y)만 필요해서 그 방향만 구현한다.
+    #   직선1: (0,0) -> (SL,0),               heading=0
+    #   반원1: center=(SL,R), θ∈[-π/2, π/2],   heading=θ+π/2
+    #   직선2: (SL,2R) -> (0,2R),              heading=π
+    #   반원2: center=(0,R),  θ∈[π/2, 3π/2],   heading=θ+π/2
+    # ------------------------------------------------------------
+    def _build_cartesian_centerline(self):
+        SL, R, ds = self.cfg.straight_length, self.cfg.curve_radius, self.cfg.centerline_ds
+        pts = []
+        s = 0.0
+
+        def add(px, py, heading):
+            nonlocal s
+            pts.append([px, py, heading, s])
+            s += ds
+
+        n1 = max(int(round(SL / ds)), 1)
+        for i in range(n1):
+            add(i * ds, 0.0, 0.0)
+
+        arc_len = math.pi * R
+        n2 = max(int(round(arc_len / ds)), 1)
+        for i in range(n2 + 1):
+            theta = -math.pi / 2 + (i / n2) * math.pi
+            add(SL + R * math.cos(theta), R + R * math.sin(theta), theta + math.pi / 2)
+
+        n3 = max(int(round(SL / ds)), 1)
+        for i in range(1, n3):
+            add(SL - i * ds, 2.0 * R, math.pi)
+
+        n4 = max(int(round(arc_len / ds)), 1)
+        for i in range(n4 + 1):
+            theta = math.pi / 2 + (i / n4) * math.pi
+            add(R * math.cos(theta), R + R * math.sin(theta), theta + math.pi / 2)
+
+        pts = np.array(pts, dtype=np.float64)
+        self._cart_s = pts[:, 3]
+        self._cart_x = pts[:, 0]
+        self._cart_y = pts[:, 1]
+        self._cart_heading = pts[:, 2]
+        self.centerline_xy = pts[:, :2]                 # (N, 2), 시각화용 실제 오벌 centerline
+
+    # 트랙 위 한 바퀴 centerline을 e_lat만큼 법선방향(왼쪽 +)으로 평행이동 — 경계선(edge) 그리기용
+    def offset_centerline_xy(self, e_lat: float) -> np.ndarray:
+        nx = -np.sin(self._cart_heading)
+        ny = np.cos(self._cart_heading)
+        return np.stack([self._cart_x + e_lat * nx, self._cart_y + e_lat * ny], axis=1)
+
+    # Frenet (s, e_lat) -> Cartesian (x, y, heading). s는 자동으로 wrap된다.
+    def frenet_to_cartesian(self, s: float, e_lat: float) -> Tuple[float, float, float]:
+        s_mod = s % self.length
+        x_c = float(np.interp(s_mod, self._cart_s, self._cart_x))
+        y_c = float(np.interp(s_mod, self._cart_s, self._cart_y))
+        heading = float(np.interp(s_mod, self._cart_s, self._cart_heading))
+        x = x_c - e_lat * math.sin(heading)
+        y = y_c + e_lat * math.cos(heading)
+        return x, y, heading
+
     # Track Setting : 특정 s에서의 곡률 (s는 자동으로 wrap)
     def get_curvature(self, s: float) -> float:
         s = s % self.length
@@ -81,6 +144,60 @@ class FrenetTrack:
         return abs(e_lat) > self.half_width
 
 
+class StraightTrack:
+    """
+    곡률이 없는 단순 직선 트랙. FrenetTrack과 동일한 public 인터페이스를 그대로 구현해서
+    (centerline_xy, offset_centerline_xy, frenet_to_cartesian, get_curvature,
+     lookahead_curvature, delta_s, is_off_track, half_width) — RacingEnv/Vehicle/
+    visualization 어디서도 FrenetTrack과 구분 없이 바꿔 끼울 수 있다 (duck typing).
+
+    직선이라 '한 바퀴'라는 개념이 없으므로 delta_s는 wrap하지 않고 그냥 차분이다.
+    """
+
+    def __init__(self, cfg: TrackConfig):
+        self.cfg = cfg
+        self.width = cfg.width
+        self.half_width = cfg.width / 2.0
+        self.length = cfg.straight_track_length
+
+        s_grid = np.arange(0.0, self.length, cfg.centerline_ds)
+        self.centerline = np.stack([s_grid, np.zeros_like(s_grid)], axis=1)
+
+        self._cart_s = s_grid
+        self._cart_x = s_grid.copy()
+        self._cart_y = np.zeros_like(s_grid)
+        self._cart_heading = np.zeros_like(s_grid)
+        self.centerline_xy = np.stack([self._cart_x, self._cart_y], axis=1)
+
+    def offset_centerline_xy(self, e_lat: float) -> np.ndarray:
+        return np.stack([self._cart_x, self._cart_y + e_lat], axis=1)
+
+    def frenet_to_cartesian(self, s: float, e_lat: float) -> Tuple[float, float, float]:
+        return float(s), float(e_lat), 0.0
+
+    def get_curvature(self, s: float) -> float:
+        return 0.0
+
+    def lookahead_curvature(self, s: float, zeta: float = 5.0) -> float:
+        return 0.0
+
+    # 직선이라 wrap 없음 — 그냥 s_to - s_from
+    def delta_s(self, s_from: float, s_to: float) -> float:
+        return s_to - s_from
+
+    def is_off_track(self, e_lat: float) -> bool:
+        return abs(e_lat) > self.half_width
+
+
+def make_track(cfg: TrackConfig):
+    """ cfg.shape에 따라 맞는 Track 구현체를 만든다. """
+    if cfg.shape == "oval":
+        return FrenetTrack(cfg)
+    if cfg.shape == "straight":
+        return StraightTrack(cfg)
+    raise ValueError(f"unknown track shape '{cfg.shape}' (oval | straight)")
+
+
 # ============================================================
 # 2. Vehicle — Frenet 점질량
 # ============================================================
@@ -99,7 +216,8 @@ class FrenetVehicle:
     횡방향: 목표 e_lat으로 1차 지연 추종 — 조향 대신 '횡속도 명령'으로 근사
     """
 
-    def __init__(self, cfg: VehicleConfig, track: FrenetTrack):
+    def __init__(self, cfg: VehicleConfig, track):
+        # track: FrenetTrack | StraightTrack — half_width/delta_s 등 공통 인터페이스만 씀
         self.cfg = cfg
         self.track = track
         self.state = VehicleState()
@@ -157,7 +275,7 @@ class OpponentPolicy:
 
     def __init__(self,
                  cfg: OppConfig,
-                 track: FrenetTrack,
+                 track,
                  rng: np.random.Generator,
                  personality: Optional[np.ndarray] = None):
         self.cfg = cfg
@@ -264,8 +382,8 @@ class RacingEnv:
                  veh_cfg: Optional[VehicleConfig] = None,
                  opp_cfg: Optional[OppConfig] = None):
         self.cfg = sim_cfg or SimConfig()
-        self.opp_cfg = opp_cfg or OppConfig()  
-        self.track = FrenetTrack(track_cfg or TrackConfig())
+        self.opp_cfg = opp_cfg or OppConfig()
+        self.track = make_track(track_cfg or TrackConfig())
         vcfg = veh_cfg or VehicleConfig()
         self.ego = FrenetVehicle(vcfg, self.track)
         self.opp = FrenetVehicle(vcfg, self.track)
@@ -283,7 +401,8 @@ class RacingEnv:
     def reset(self,
               opp_personality: Optional[np.ndarray] = None,
               opp_type: Optional[str] = None,
-              seed: Optional[int] = None):
+              seed: Optional[int] = None,
+              opp_s0: Optional[float] = None):
         if seed is not None:
             self.rng = np.random.default_rng(seed)
 
@@ -299,7 +418,7 @@ class RacingEnv:
         self.opp_policy = OpponentPolicy(self.opp_cfg, self.track, self.rng, personality=p)
 
         self.ego.reset(self.cfg.ego_s0, self.cfg.ego_v0)
-        self.opp.reset(self.cfg.opp_s0, self.cfg.opp_v0)
+        self.opp.reset(opp_s0 if opp_s0 is not None else self.cfg.opp_s0, self.cfg.opp_v0)
         self.t = 0
         self.a_ego_prev = 0.0
         return self._obs()

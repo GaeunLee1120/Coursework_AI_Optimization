@@ -10,27 +10,32 @@ from config import InfoConfig
 # [coordination] scene-centric representation (ego_state is origin) is used for learning independent representation (now)
 
 class HistoryBuffer:
-    def __init__(self, cfg: InfoConfig):
+    #* track: FrenetTrack — delta_s를 wrap 처리해서 계산하는 데 필요 (oval이라 s가 누적되며 랩을 돎)
+    def __init__(self, cfg: InfoConfig, track):
         self.M = cfg.M
         self.buffer = deque(maxlen=cfg.M)
+        self.track = track
 
-    def push(self, ego_state, opp_state, a_ego_prev, kappa_lookahead):
+    def push(self, ego_state, opp_state, a_ego_prev, kappa):
         z_t = np.array([
-            opp_state.s - ego_state.s,  # Δs
+            self.track.delta_s(ego_state.s, opp_state.s),  # Δs, 상대가 앞이면 양수
             opp_state.e_lat,    # e_lat_opp
             ego_state.e_lat,    # e_lat_ego
             opp_state.v,        # v_opp
             ego_state.v,        # v_ego
             a_ego_prev,         # a_ego_prev
-            kappa_lookahead,    # kappa
+            kappa,               # kappa
 
         ])
         self.buffer.append(z_t)
 
-    def get_H(self):
+    def get(self):
         # 부족하면 0-padding (에피소드 초반)
         H = np.zeros((self.M, 7))
         recent = list(self.buffer)
         if recent:   #* 비어 있으면 H[-0:] 가 배열 전체를 가리켜 broadcast 에러가 남
             H[-len(recent):] = recent
-        return H  # (M, 7)
+        return H  # (M, 7), 시간순(과거→현재)
+
+    def reset(self):
+        self.buffer.clear()
