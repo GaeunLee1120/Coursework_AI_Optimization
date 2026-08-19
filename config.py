@@ -22,9 +22,9 @@ class InferConfig:
       (VAE라 축이 정확히 일치하진 않지만, 표현할 수 있는 자유도는 같아야 한다.)
     """
     belief_dim: int = 2
-    K: int = 5              # reparameterize()가 뽑는 belief 샘플 수
+    K: int = 5              # reparameterize()가 뽑는 belief 샘플 수 : (uncertainty를 표현하기 위해 여러 개를 뽑는다.)
     beta: float = 0.05      # KL weight
-    lambda_sup: float = 0.0 # >0 이면 belief.mean 을 실제 personality에 supervised로 정렬 (진단용, 기본 off)
+    lambda_sup: float = 0.0 # >0 이면 belief.mean 을 실제 personality에 supervised로 정렬 (train.py는 --lambda-sup 기본값 0.5로 이 항을 켜서 학습)
 
 @dataclass
 class GenConfig:
@@ -121,11 +121,12 @@ class OppConfig:
     # p_aggr = 0 일 때 ↔ p_aggr = 1 일 때
     gap_desired_lo: float = 7.0    # p_aggr=0 : 7.0 m 벌린다 (conservative)
     gap_desired_hi: float = 1.5    # p_aggr=1 : 1.5 m 까지 붙는다 (aggressive)
-    v_target_lo: float = 8.0
-    v_target_hi: float = 13.0
-    accel_gain_lo: float = 0.8
-    accel_gain_hi: float = 1.6
+    v_target_lo: float = 8.0    #  p_aggr=0 : 8 m/s (conservative)
+    v_target_hi: float = 13.0    #  p_aggr=1 : 13 m/s (aggressive)
+    accel_gain_lo: float = 0.8  # p_aggr=0 : 0.8 (conservative)
+    accel_gain_hi: float = 1.6  # p_aggr=1 : 1.6 (aggressive)
 
+    # p_block = 0 일 때 ↔ p_block = 1 일 때
     lane_pref: float = 0.0         # 선호 횡위치 — 이제 상수(0=중앙). 횡방향 성향은 p_block 이 전담한다.
     noise_std: float = 0.0         # ★ No Noise. 재현성 있는 결정론적 상대. (>0 으로 두면 예전 동작)
 
@@ -142,12 +143,18 @@ PERSONALITY_PRESETS = {
 
 @dataclass
 class SimConfig:
+    # time step
     dt: float = 0.1
     max_steps: int = 400          # 에피소드 길이 (40초)
+    # 초기 위치
     ego_s0: float = 0.0
     opp_s0: float = 5.0           # ego보다 5m 앞에서 시작
+    # 초기 속도
     ego_v0: float = 10.0
     opp_v0: float = 10.0
+    # 충돌 조건
     collision_dist: float = 0.6   # m, |Δs|와 |Δe_lat|이 동시에 이보다 작으면 충돌
+    # lookahead
     lookahead_zeta: float = 5.0   # m, kappa를 몇 m 앞에서 볼지
+    # random seed
     seed: int = 0
