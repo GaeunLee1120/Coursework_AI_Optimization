@@ -2,6 +2,7 @@ import torch
 import torch.nn as nn
 
 from config import RepConfig
+# 그냥 그대로 쓸까...?
 
 #* [Encoder] GRU -> h_t, z_O (Learning independent representation), 목적 : 가변 길이 sequence -> fixed 크기 벡터
 # GRU (Gated Recurrent Unit)은 sequence data를 처리하는 RNN의 일종으로, 코드에서는 Sequence(H_t, 각 step 7차원)를

@@ -1,9 +1,6 @@
 """
-sanity_check.py — [0]~[4] (Info -> Representation -> Inference -> Generation -> Prediction) 검증용 스크립트.
-Decision은 아직 없음(이번 범위 밖).
-
-실제 RacingEnv로 에피소드를 굴려 (H, opp_ctx, tau_ego_actual, tau_opp_actual, p_true) 윈도우를 모으고,
-스펙 [5]의 학습 루프(recon + beta*kl + lambda_sup*sup)로 전체 파이프라인이 실제로 도는지 확인한다.
+Loss 하나로 통합되는 데까지 돌아가는지 체크용 
+근데 일단 inference가 되어야 뒷단이 되는 거니까 Inference가 잘 돌아가는지 체크하는 게 먼저임
 """
 import numpy as np
 import torch

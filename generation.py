@@ -1,3 +1,5 @@
+# 이건 안바꿀것임
+
 import numpy as np
 
 from config import GenConfig

@@ -1,12 +1,7 @@
 """
-prediction.py — [4] Prediction (학습됨, Inference의 decoder 겸용)
-
-forward(z_samples: (B, K, 2), opp_ctx: (B, 4), tau_ego: (B, 18, 2)) -> tau_opp_pred: (B, K, 18, 2)
-
-입력 전처리 (필수): tau_ego의 s를 시작점(tau_ego[:,0,0]) 기준 상대좌표로 바꾼다.
-  s는 누적값이라 수백까지 커져 그대로 넣으면 학습이 안 된다.
-
-출력 좌표계: tau_ego와 동일하게 상대 s. 시각화 시 ego.s를 더해서 복원한다.
+predictor 
+- Method : MDN
+- Belief condioned 이기 때문에 일단 후순위로 작성할 것
 """
 import math
 
@@ -18,6 +13,7 @@ from config import PredConfig
 
 def positional_encoding(t: int, dim: int, device=None, dtype=None) -> torch.Tensor:
     """ sinusoidal positional encoding, (dim,) """
+    
     i = torch.arange(dim // 2, device=device, dtype=dtype)
     freq = torch.exp(-math.log(10000.0) * (2 * i / dim))
     angle = t * freq

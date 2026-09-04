@@ -3,12 +3,9 @@ import torch.nn as nn
 
 from config import InferConfig
 
-# Inference module: z_O(16dim) -> belief 사후분포 파라미터(mu, logvar) -> K개 belief 샘플
-#
-# belief_dim 이 2인 이유: env의 숨은 성향이 연속 2차원 p=[p_aggr, p_block] 이므로,
-# belief도 2차원 사후분포여야 "종방향 공격성"과 "횡방향 블로킹"을 따로 표현할 수 있다.
-#
-# decoder는 여기 없다 — Prediction이 z_samples를 받아 그대로 decoder 역할을 겸한다.
+# In / Out
+# Method
+# 
 
 class Inference(nn.Module):
     def __init__(self, cfg: InferConfig, z_o_dim=16):

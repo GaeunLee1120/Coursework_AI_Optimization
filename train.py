@@ -1,9 +1,5 @@
 """
-train.py — "완성 수준" 학습 스크립트 (사용자 제공 레시피 반영).
-
-sanity_check.py/predictor_viz.py는 "기능이 도는가"를 빠르게 보는 용도로 그대로 두고,
-이 파일이 실제 규모로 데이터를 모으고 representation+inference+prediction을 학습시키는
-본 학습 스크립트다.
+데이터 수집 
 
 데이터 수집
     n_episodes, max_steps  : CLI로 조절 (기본 800 / 400)
