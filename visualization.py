@@ -1,5 +1,5 @@
 """
-visualization.py — track을 세우고 그 위에서 굴러가는 차량을 그린다.
+visualization.py — track을 세우고 그 위에서 굴러가는 차량을 그린다. 이거 굳이 필요없잖아 ????
 
 지금까지 완성된 순서(Information -> Representation)를 따라 시각화도 처음부터 순차적으로 쌓는다.
 Track: 오벌 실제 (x, y) 형상을 그린다.

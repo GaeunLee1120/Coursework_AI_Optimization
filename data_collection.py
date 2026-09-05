@@ -14,7 +14,10 @@
 # 그래서 임의로 성향을 세팅하나? 랜덤하게 뽑아서 해야겠지
 # 그렇게 모은 데이터셋을 가지고 representation+inference+prediction을 학습시키는 것이 train.py의 역할이다
 # 아니 각각을 학습시켜야하지 않나? 
-# 근데 loss가 통합되어있으니까 통합해서 학습시키는게 맞지 않나요
+# 근데 loss가 통합되어있으니까 통합해서 학습시키는게 맞지 않나요? (representation+inference+prediction) )
+#  
+
+
 
 import argparse
 import os
