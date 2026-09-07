@@ -7,9 +7,9 @@ from config import PredConfig
 # Goal : belief(상대 성향) + ego candidate 궤적을 보고, 상대가 어떻게 반응할지(Δs)를
 #        "타입(성향) × 모드(행동 패턴)"의 다봉분포(Mixture Density)로 예측한다.
 # Method : type별 MLP 인코딩 + MDN head (mean, sigma, mode_w)
-# Input  : belief (n_types,), opp_ctx = Representation의 h_t (ctx_dim,),
+# Input  : belief (n_types,), opp_ctx = Representation의 h_t (ctx_dim,), -> "주행 맥락(Context)"
 #          candidates = Generation이 뱉은 ego 후보 궤적 list[(T, 2)]
-# Output : mean, sigma, weight : 각각 (n_cand, n_types, n_modes)
+# Output : mean, sigma, weight : 각각 (n_cand, n_types, n_modes) -> covariance는 diagonal로 가정 (서로 일단 독립, corelation은 나중에 생각)
 #          weight[c, t, m] = mode_w[c, t, m] * belief[t]
 #          -> belief는 타입에 대해 합 1, mode_w는 모드에 대해 합 1이라
 #             Σ_t Σ_m weight[c,t,m] = Σ_t belief[t] * 1 = 1 (재정규화 없이도 이미 유효한 mixture weight)
@@ -18,21 +18,23 @@ class Prediction(nn.Module):
     def __init__(self, cfg: PredConfig, ctx_dim=32, cand_dim=36):
         super().__init__()
         self.cfg = cfg
-        self.n_types = cfg.n_types
-        self.n_modes = cfg.n_modes
+        self.n_types = cfg.n_types  # 어떤 성향인가? [aggressive, conservative, neutral] = 3
+        self.n_modes = cfg.n_modes  # 어떤 행동 패턴인가? [keep, change_lane, stop] = 3
 
         fusion_in = self.n_types + ctx_dim + cand_dim  # [type_embed, opp_ctx, flatten(cand)]
+        # 왜 flatten(cand)인가? -> candidate는 (T, 2)인데, Δs를 예측할 때는 T개를 한 번에 보고 싶음. 
+        # 따라서 Tx2를 flatten해서 하나의 벡터로 만들고, 그걸 후보 하나의 representation으로 봄.
         self.fuse = nn.Sequential(
             nn.Linear(fusion_in, cfg.hidden_dim),
             nn.ReLU(),
         )
-        # 한 Linear에서 mean/log_sigma/mode_logit을 모드 개수만큼씩 한 번에 뱉고 나중에 쪼갠다
+        # 한 Linear에서 mean/log_sigma/mode_logit을 모드 개수만큼씩 한 번에 뱉고 나중에 쪼갠다.
         self.mdn_head = nn.Linear(cfg.hidden_dim, self.n_modes * 3)
 
     def _mdn(self, ctx):
         # ctx: (..., hidden_dim) -> mean, sigma, mode_w: (..., n_modes)
         mean, log_sigma, mode_logit = self.mdn_head(ctx).chunk(3, dim=-1)
-        log_sigma = torch.clamp(log_sigma, -10, 2)   # Inference(VAE)에서 썼던 것과 같은 수치 안정화
+        log_sigma = torch.clamp(log_sigma, -10, 2)   # 수치 안정화
         sigma = torch.exp(log_sigma)                  # 항상 양수 보장
         mode_w = F.softmax(mode_logit, dim=-1)         # 모드에 대해 합 1
         return mean, sigma, mode_w
