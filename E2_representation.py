@@ -12,6 +12,7 @@ from config import RepConfig
 # 그래서 상대가 누구인지 추론하는 데만 쓰이도록 좁혀진 통로인 z_o말고도 지금 이 순간의 주행 맥락을 담은 h는 (ex: 지금 코너 진입 중인지, 직선구간인지, 내가 앞서 있는지 뒤에 있는지) 
 # 같은 belief라도 상황에 따라 같은 후보의 payoff가 달라질 수 있어서 h가 필요함. 
 
+# 현재 method : GRU
 class Representation(nn.Module):
     def __init__(self, cfg: RepConfig, z_dim=7):
         super().__init__()

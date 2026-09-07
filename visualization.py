@@ -1,17 +1,8 @@
 """
-visualization.py — track을 세우고 그 위에서 굴러가는 차량을 그린다. 이거 굳이 필요없잖아 ????
+visualization.py — track을 세우고 그 위에서 굴러가는 차량을 그린다. 이거 굳이 필요없잖아 그냥 시각화용
 
-지금까지 완성된 순서(Information -> Representation)를 따라 시각화도 처음부터 순차적으로 쌓는다.
-Track: 오벌 실제 (x, y) 형상을 그린다.
-Vehicle: 그 트랙 위에서 ego/opp와 Generation 후보 궤적을 그린다.
-
-Prediction/Decision은 아직 안 만들었으므로 그리지 않는다. 모듈이 생기면 여기 이어서 추가한다.
 """
 import matplotlib.pyplot as plt
-import matplotlib.patches as patches
-import matplotlib.transforms as transforms
-from typing import Optional, List
-import numpy as np
 
 
 class Track:
@@ -46,13 +37,6 @@ class Vehicle:
             if i == selected_idx:
                 continue  # 선택된 건 별도로 강조해서 그림
             self.draw_trajectory(ax, track, tau, color='lightgray', linewidth=0.8, alpha=0.6)
-
-
-# ============================================================
-# Prediction / Decision — 아직 없음. 모듈이 생기면 여기부터 이어서 작성한다.
-# ============================================================
-# class Prediction: ...
-# class Decision: ...
 
 
 class Visualizer:

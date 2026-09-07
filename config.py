@@ -11,14 +11,19 @@ class InfoConfig:
 
 @dataclass
 class RepConfig:
+    gru_hidden: int = 64
+    h_dim: int = 32
+    z_o_dim: int = 16
 
 
 @dataclass
 class InferConfig:
+    n_classes: int = 3  # aggressive / conservative / neutral
 
 
 @dataclass
-class GenConfig: 
+class GenConfig:
+    pass
 
 
 
@@ -29,17 +34,18 @@ class GenConfig:
 # ============================================================
 @dataclass
 class PredConfig:
-
+    n_types: int = 3    # InferConfig.n_classes와 반드시 일치해야 함 (belief 차원)
+    n_modes: int = 3    # 타입 하나당 MDN이 표현하는 행동 모드(mixture component) 개수
+    hidden_dim: int = 64
 
 
 # ============================================================
-# Env 
-# Simulation 환경이 필요한 이유는 ? 
+# Env
+# Simulation 환경이 필요한 이유는 ?
 # ============================================================
 @dataclass
 class TrackConfig:
-
-
+    pass
 
 
 # ============================================================
@@ -47,16 +53,17 @@ class TrackConfig:
 # ============================================================
 @dataclass
 class VehicleConfig:
-
+    pass
 
 
 # ============================================================
-# Opponent Type 
+# Opponent Type
 # discrete한 성향 (aggressive/conservative/blocker) 으로 정의한다.
 # ============================================================
 @dataclass
 class OppConfig:
-   
+    pass
+
 
 # ============================================================
 # SimConfig
