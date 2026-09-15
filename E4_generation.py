@@ -42,7 +42,8 @@ class Generation:
         return candidates  # list of (T, 2) arrays, len <= 15
 
 
-    #* 예외 처리 — 궤적이 track을 벗어나거나, 횡가속도가 너무 크거나, 상대와 충돌하는 경우 제외
+    #* 예외 처리 — 궤적이 track을 벗어나거나, 횡가속도가 너무 크거나, 상대와 충돌하거나,
+    #  bicycle model의 최소회전반경보다 급하게 꺾이는 경우 제외
     def _feasible(self, τ, track, opp_state):
         # track 벗어남 체크
         if np.any(np.abs(τ[:,1]) > track.width/2):  # 모든 시점의 e_lat(횡위치)만 뽑아서 계산
@@ -54,4 +55,12 @@ class Generation:
         # 첫번째 스텝(지금 이 순간) 명백한 충돌만 체크
         if np.linalg.norm(τ[0] - np.array([opp_state.s, opp_state.e_lat])) < 0.3:   # 0.3m
             return False
+        # 최소회전반경 체크 — 이 궤적이 요구하는 곡률이 bicycle model의 최대 곡률(1/min_turn_radius)을 넘는지
+        ds = np.diff(τ[:, 0])
+        valid = ds > 1e-3  # s가 거의 안 변하는 구간은 heading 계산이 불안정해서 제외
+        if np.count_nonzero(valid) > 1:
+            heading = np.arctan2(np.diff(τ[:, 1])[valid], ds[valid])
+            curvature = np.abs(np.diff(heading)) / np.maximum(ds[valid][1:], 1e-3)
+            if np.any(curvature > 1.0 / self.cfg.min_turn_radius):
+                return False
         return True

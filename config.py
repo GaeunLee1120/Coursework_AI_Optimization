@@ -23,7 +23,12 @@ class InferConfig:
 
 @dataclass
 class GenConfig:
-    pass
+    lateral_offsets: list = field(default_factory=lambda: [-0.5, -0.25, 0, 0.25, 0.5])  # ego 횡방향 목표 위치 (m)
+    speed_ratios: list = field(default_factory=lambda: [0.9, 1.0, 1.1])  # ego 종방향 목표 속도 배율
+    horizon: int = 18   # dt=0.1s 기준 1.8s. Prediction의 T와 반드시 동일해야 함
+    dt: float = 0.1
+    max_lateral_accel: float = 3.0  # m/s^2, 물리 한계
+    min_turn_radius: float = 0.78   # m, VehicleConfig().min_turn_radius와 일치 (bicycle model 최소회전반경)
 
 
 
@@ -40,29 +45,37 @@ class PredConfig:
 
 
 # ============================================================
-# Env
-# Simulation 환경이 필요한 이유는 ?
-# ============================================================
-@dataclass
-class TrackConfig:
-    pass
-
-
-# ============================================================
-# Vehicle (Dynamics + Controller)
-# ============================================================
-@dataclass
-class VehicleConfig:
-    pass
-
-
-# ============================================================
 # Opponent Type
-# discrete한 성향 (aggressive/conservative/blocker) 으로 정의한다.
+# discrete한 성향 (aggressive/conservative/neutral) — InferConfig.n_classes와 개수/순서 일치
 # ============================================================
 @dataclass
 class OppConfig:
-    pass
+    types: tuple = ("aggressive", "conservative", "neutral")
+    # 타입별 (gap_desired[m], v_target[m/s], accel_gain, block_gain[0~1]) — 인덱스가 타입 순서와 일치
+    gap_desired: tuple = (0.5, 2.0, 1.2)
+    v_target: tuple = (6.0, 2.5, 4.0)
+    accel_gain: tuple = (1.6, 0.8, 1.2)
+    block_gain: tuple = (0.7, 0.0, 0.2)
+    lane_pref: float = 0.0       # 선호 횡위치 (0=중앙)
+    noise_std: float = 0.0       # >0이면 scripted 행동에 재현 불가능한 노이즈 추가 (기본은 결정론적)
+
+# ============================================================
+# Env
+# Simulation 환경 — 모듈 파이프라인을 굴려서 데이터를 쌓기 위한 최소 시뮬레이터
+# ============================================================
+@dataclass
+class TrackConfig:
+    """ F1TENTH 1/10 scale 실내 트랙 기준 (차량 폭 ~0.3m, 트랙 폭 1.5~2m급) """
+
+# ============================================================
+# Vehicle (Dynamics + Controller) — Frenet kinematic bicycle model
+# F1TENTH 1/10 scale 실제 스펙 기준 (wheelbase, max_steer)
+# ============================================================
+@dataclass
+class VehicleConfig:
+
+
+
 
 
 # ============================================================
@@ -71,18 +84,3 @@ class OppConfig:
 # ============================================================
 @dataclass
 class SimConfig:
-    # time step
-    dt: float = 0.1
-    max_steps: int = 400          # 에피소드 길이 (40초)
-    # 초기 위치
-    ego_s0: float = 0.0
-    opp_s0: float = 5.0           # ego보다 5m 앞에서 시작
-    # 초기 속도
-    ego_v0: float = 10.0
-    opp_v0: float = 10.0
-    # 충돌 조건
-    collision_dist: float = 0.6   # m, |Δs|와 |Δe_lat|이 동시에 이보다 작으면 충돌
-    # lookahead
-    lookahead_zeta: float = 5.0   # m, kappa를 몇 m 앞에서 볼지
-    # random seed
-    seed: int = 0
