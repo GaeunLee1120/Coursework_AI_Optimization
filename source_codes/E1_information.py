@@ -19,8 +19,8 @@ from source_codes.env import delta_s
 #   4  v_ego       = ego 종방향 속도
 #   5  a_ego_prev  = 직전 ego 가속 명령. 상대 반응의 원인을 설명
 #   6  kappa0      = 상대 위치의 곡률          (전방 0.0 m)
-#   7  kappa1      = 전방 0.5 m 지점의 곡률
-#   8  kappa2      = 전방 1.0 m 지점의 곡률
+#   7  kappa1      = 전방 0.5 m 지점의 곡률 (추가된 값)
+#   8  kappa2      = 전방 1.0 m 지점의 곡률 (추가된 값)
 #
 # !! kappa를 3개 쓰는 이유
 #    곡률 1개는 "지금 코너인가"만 알려주고 "코너에 진입하는 중인가"를 모른다.
