@@ -150,6 +150,8 @@ def delta_s(track, s_ego: float, s_opp: float) -> float:
     트랙 길이의 절반을 기준으로 wrap 한다.
     """
     d = s_opp - s_ego
+    if not getattr(track, "circuit", True):
+        return d
     L = track.track_length
     while d > L / 2:
         d -= L

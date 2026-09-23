@@ -60,6 +60,9 @@ class HistoryBuffer:
             float(a_ego_prev),                                    # 5  a_ego_prev
             k[0], k[1], k[2],                                     # 6~8 kappa lookahead
         ]
+        # Append headings for the 4D predictor; preserve the original 9-feature API.
+        if self.cfg.z_dim == 11:
+            row += [opp_state.p.e_psi, ego_state.p.e_psi]
         assert len(row) == self.cfg.z_dim, f"z_dim 불일치: {len(row)} != {self.cfg.z_dim}"
         self.buffer.append(row)
 

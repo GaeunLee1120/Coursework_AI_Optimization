@@ -1,3 +1,6 @@
+# V2 NOTE: This original backbone is reused. Two output heads alone do not
+# identify/disentangle policy vs context. AuxThetaHead is optional; PPO neural
+# weights have no ground-truth theta regression labels. See the design document.
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -129,8 +132,9 @@ class Representation(nn.Module):
 #    만든다 -- 그 모듈은 존재 이유가 없다. E3-1_validation_CE_loss.py도 함께
 #    삭제했다 (theta가 연속이 되어 CE 자체가 성립하지 않는다).
 #
-# !! forward에는 없고 backward에만 있다.
+# 학습 시 별도 forward 가지로 계산되고, 그 loss가 backward로 encoder에 전달된다.
 #    z_O -> theta_hat(4) --MSE--> theta_norm
+#    V2 기본 설정은 aux loss=0이다. 알려진 scripted style label이 있을 때만 사용한다.
 #    추론 시점에 이 head를 삭제해도 예측 파이프라인은 그대로 동작한다.
 #    (반면 구 설계에서는 belief가 mixture weight였으므로 삭제하면 예측이 멈췄다)
 #
