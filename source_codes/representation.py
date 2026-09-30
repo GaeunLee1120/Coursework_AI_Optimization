@@ -1,11 +1,16 @@
 # V2 NOTE: This original backbone is reused. Two output heads alone do not
 # identify/disentangle policy vs context. AuxThetaHead is optional; PPO neural
 # weights have no ground-truth theta regression labels. See the design document.
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from source_codes.config import RepConfig, AuxConfig
+if TYPE_CHECKING:
+    from source_codes.config import RepConfig, AuxConfig
 
 # ============================================================
 # E2. Representation (= Encoder)

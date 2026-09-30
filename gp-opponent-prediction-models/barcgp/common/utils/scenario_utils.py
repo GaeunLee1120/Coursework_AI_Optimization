@@ -102,6 +102,14 @@ class SimData():
 
 
 @dataclass
+class MDNSimData(SimData):
+    """SimData에 시점별 Generation 후보와 실제 선택 index를 추가한다."""
+    ego_candidate_sets: list = field(default_factory=list)
+    ego_candidate_masks: list = field(default_factory=list)
+    executed_candidate_indices: list = field(default_factory=list)
+
+
+@dataclass
 class EvalData(SimData):
     tar_gp_pred: List[VehiclePrediction] = field(default=List[VehiclePrediction])
     tar_gp_pred_post: List[VehiclePrediction] = field(default=List[VehiclePrediction])

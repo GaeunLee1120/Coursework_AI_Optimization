@@ -1,44 +1,42 @@
 """
-
 Opponent Prediction Using MDN Decoder
 Additionaly, when Ego trajectory encodes feature through Flatten + MLP
 
-+ 2D Correlation + covariance may be possible
 + Encoder may be replaced
+
+1. Why Flatten + MLP?
+Just simple.
 
 """
 
 from __future__ import annotations
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import NamedTuple
-# Decoder
-from enum import Enum, auto 
 
 import torch
-# Decoder
-import torch.nn as nn   
-import torch.nn.functional as F
+from torch import Tensor
+import torch.nn as nn
 
 
 class MDNOutput(NamedTuple):
-    """Raw outputs of :class:`CandidateConditionedMDN`.
+    """Raw outputs for every ego candidate and opponent trajectory mode.
 
     Attributes:
         mode_logits: ``[B, C, K]`` trajectory-mode logits.
-        mean: ``[B, C, K, H, D_state]`` Frenet-state means.
-        raw_scales: ``[B, C, K, H, 2]`` unconstrained bivariate scales.
-        raw_correlations: ``[B, C, K, H]`` unconstrained correlations.
+        mean: ``[B, C, K, H, 2]`` Frenet (s, x_tran) means.
+        raw_scales: ``[B, C, K, H, 2]`` unconstrained scales for s and x_tran.
     """
 
     mode_logits: Tensor
     mean: Tensor
     raw_scales: Tensor
-    raw_correlations: Tensor
 
-#! Predictor Config
+# H = 후보 궤적에 들어 있는 시간 지점 수 (horizon)
+# D = 각 지점에서 Encoder에 넣는 숫자 수
+
 @dataclass(frozen=True)
 class MDNModelConfig:
-    """Dimensions and hidden sizes used to construct the MDN."""
+    """Dimensions needed to connect the candidate encoder and MDN."""
 
     h_dim: int
     z_o_dim: int
@@ -49,9 +47,6 @@ class MDNModelConfig:
     state_dim: int = 2
     candidate_hidden_dim: int = 64
     context_hidden_dim: int = 128
-    mode_embedding_dim: int = 16
-    candidate_num_layers: int = 1
-    dropout: float = 0.0
 
     def __post_init__(self) -> None:
         integer_fields = (
@@ -64,8 +59,6 @@ class MDNModelConfig:
             "state_dim",
             "candidate_hidden_dim",
             "context_hidden_dim",
-            "mode_embedding_dim",
-            "candidate_num_layers",
         )
         for name in integer_fields:
             if getattr(self, name) <= 0:
@@ -76,12 +69,11 @@ class MDNModelConfig:
                 "The initial MDN predicts a bivariate Frenet state "
                 "(s, x_tran), so state_dim must be 2"
             )
-        if not 0.0 <= self.dropout < 1.0:
-            raise ValueError("dropout must be in [0, 1)")
 
 #! Ego 미래 후보 궤적을 Feature로 만들기 위함 (MDN에 넣기 위해)
+# https://docs.pytorch.org/tutorials/beginner/basics/buildmodel_tutorial.html
 class CandidateEncoder(nn.Module):
-    """Encode each ego candidate sequence with Flatten+GRU.
+    """Encode each ego candidate sequence with Flatten+MLP.
 
     Input:
         ego_candidates: ``[B, C, H, D_ego]``.
@@ -89,92 +81,110 @@ class CandidateEncoder(nn.Module):
         candidate_embeddings: ``[B, C, E]``.
     """
 
-    def __init__()
-     
+    # 학습할 층 만들기
+    def __init__(self, horizon, candidate_dim, embedding_dim):
+        super().__init__()
+        self.encoder = nn.Sequential(
+            nn.Flatten(start_dim=2),
+            nn.Linear(horizon * candidate_dim, 64),
+            nn.ReLU(),
+            nn.Linear(64, embedding_dim),
+        )
 
-    def forward(self, ego_candidates: Tensor) -> Tensor:
+    # 입력이 위 층을 통과하게 함
+    def forward(self, ego_candidates: Tensor):
+        # [B, C, H, D] → [B, C, embedding_dim]
+        return self.encoder(ego_candidates)
        
-#! mdn stack (tonyduan)
+#! Based on Tony Duan's MDN stack; adapted to trajectory-level 2D modes.
 class MixtureDensityNetwork(nn.Module):
     """
-    Mixture density network.
-
-    [ Bishop, 1994 ]
-
-    Parameters
-    ----------
-    dim_in: int; dimensionality of the covariates
-    dim_out: int; dimensionality of the response variable
-    n_components: int; number of components in the mixture model
+    Predict K opponent trajectory modes from each candidate's features.
+    Input x : [B, C, dim_in]
+    Output : MDN Output with K full trajectories of H future Frenet positions (s, x_tran) per ego candidate.
     """
-    def __init__(self, dim_in, dim_out, n_components, hidden_dim, noise_type=NoiseType.DIAGONAL, fixed_noise_level=None):
+
+    # 층 구성하는 함수
+    def __init__(self, dim_in: int, dim_out: int, n_components: int,
+                 hidden_dim: int, horizon: int):
         super().__init__()
-        assert (fixed_noise_level is not None) == (noise_type is NoiseType.FIXED)
-        num_sigma_channels = {
-            NoiseType.DIAGONAL: dim_out * n_components,
-            NoiseType.ISOTROPIC: n_components,
-            NoiseType.ISOTROPIC_ACROSS_CLUSTERS: 1,
-            NoiseType.FIXED: 0,
-        }[noise_type]
-        self.dim_in, self.dim_out, self.n_components = dim_in, dim_out, n_components
-        self.noise_type, self.fixed_noise_level = noise_type, fixed_noise_level
+        if dim_out != 2:
+            raise ValueError("dim_out must be 2 for (s, x_tran)")
+        self.dim_out = dim_out
+        self.n_components = n_components
+        self.horizon = horizon
+
+        # 확률을 계산한 pi_network
         self.pi_network = nn.Sequential(
             nn.Linear(dim_in, hidden_dim),
             nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
             nn.Linear(hidden_dim, n_components),
         )
+
+        # 궤적 파라미터를 만드는 normal_network
         self.normal_network = nn.Sequential(
             nn.Linear(dim_in, hidden_dim),
             nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, dim_out * n_components + num_sigma_channels)
+            # Each step has 2 means and 2 raw scales.
+            nn.Linear(hidden_dim, n_components * horizon * 4),
         )
 
-    def forward(self, x, eps=1e-6):
-        #
-        # Returns
-        # -------
-        # log_pi: (bsz, n_components)
-        # mu: (bsz, n_components, dim_out)
-        # sigma: (bsz, n_components, dim_out)
-        #
-        log_pi = torch.log_softmax(self.pi_network(x), dim=-1)
-        normal_params = self.normal_network(x)
-        mu = normal_params[..., :self.dim_out * self.n_components]
-        sigma = normal_params[..., self.dim_out * self.n_components:]
-        if self.noise_type is NoiseType.DIAGONAL:
-            sigma = torch.exp(sigma + eps)
-        if self.noise_type is NoiseType.ISOTROPIC:
-            sigma = torch.exp(sigma + eps).repeat(1, self.dim_out)
-        if self.noise_type is NoiseType.ISOTROPIC_ACROSS_CLUSTERS:
-            sigma = torch.exp(sigma + eps).repeat(1, self.n_components * self.dim_out)
-        if self.noise_type is NoiseType.FIXED:
-            sigma = torch.full_like(mu, fill_value=self.fixed_noise_level)
-        mu = mu.reshape(-1, self.n_components, self.dim_out)
-        sigma = sigma.reshape(-1, self.n_components, self.dim_out)
-        return log_pi, mu, sigma
-
-    def loss(self, x, y):
-        log_pi, mu, sigma = self.forward(x)
-        z_score = (y.unsqueeze(1) - mu) / sigma
-        normal_loglik = (
-            -0.5 * torch.einsum("bij,bij->bi", z_score, z_score)
-            -torch.sum(torch.log(sigma), dim=-1)
+    # 층을 통과하게 하는 함수
+    def forward(self, x: Tensor) -> MDNOutput:
+        """Return raw parameters for [B, C, dim_in] input."""
+        batch, candidates, _ = x.shape
+        mode_logits = self.pi_network(x)  # [B, C, K]
+        params = self.normal_network(x).reshape(
+            batch, candidates, self.n_components, self.horizon, 4
         )
-        loglik = torch.logsumexp(log_pi + normal_loglik, dim=-1)
-        return -loglik
-
-    def sample(self, x):
-        log_pi, mu, sigma = self.forward(x)
-        cum_pi = torch.cumsum(torch.exp(log_pi), dim=-1)
-        rvs = torch.rand(len(x), 1).to(x)
-        rand_pi = torch.searchsorted(cum_pi, rvs)
-        rand_normal = torch.randn_like(mu) * sigma + mu
-        samples = torch.take_along_dim(rand_normal, indices=rand_pi.unsqueeze(-1), dim=1).squeeze(dim=1)
-        return samples
+        mean = params[..., :2]
+        raw_scales = params[..., 2:4]
+        return MDNOutput(mode_logits, mean, raw_scales)
 
 #! 최종적으로 우리가 구현하고자 하는 Predictor 
 class CandidateConditionedMDN(nn.Module):
+    """Combine shared interaction context with each ego candidate.
+
+    h_t: [B, h_dim], z_o: [B, z_o_dim],
+    ego_candidates: [B, C, H, candidate_dim],
+    opponent_current: [B, opponent_dim].
+    Returns an MDNOutput containing C candidate-conditioned mixtures.
+    """
+
+    def __init__(self, config: MDNModelConfig):
+        super().__init__()
+        self.candidate_encoder = CandidateEncoder(
+            config.horizon, config.candidate_dim, config.candidate_hidden_dim
+        )
+        input_dim = (
+            config.h_dim + config.z_o_dim
+            + config.candidate_hidden_dim + config.opponent_dim
+        )
+        self.mdn = MixtureDensityNetwork(
+            dim_in=input_dim,
+            dim_out=config.state_dim,
+            n_components=config.num_modes,
+            hidden_dim=config.context_hidden_dim,
+            horizon=config.horizon,
+        )
+
+    def forward(
+        self,
+        h_t: Tensor,
+        z_o: Tensor,
+        ego_candidates: Tensor,
+        opponent_current: Tensor,
+    ) -> MDNOutput:
+        """Predict opponent trajectories for each candidate [B, C, H, D]."""
+        candidate_features = self.candidate_encoder(ego_candidates)
+        candidates = candidate_features.shape[1]
+        context = torch.cat(
+            (
+                h_t.unsqueeze(1).expand(-1, candidates, -1),
+                z_o.unsqueeze(1).expand(-1, candidates, -1),
+                candidate_features,
+                opponent_current.unsqueeze(1).expand(-1, candidates, -1),
+            ),
+            dim=-1,
+        )
+        return self.mdn(context)

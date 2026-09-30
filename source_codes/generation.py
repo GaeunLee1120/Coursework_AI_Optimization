@@ -5,20 +5,21 @@ The previous implementation included t=0 but paired it with a t+dt label and
 used the opponent to filter candidates. Both contracts are corrected here.
 """
 import numpy as np
-from source_codes.config import GenConfig, VehicleConfig
+from barcgp.mdn_config import GenConfig, VehicleConfig
 from source_codes.utils.quintic import solve_quintic, evaluate_quintic
 
 
 class Generation:
-    def __init__(self, cfg: GenConfig, target_speed=3.0, veh=None):
-        self.cfg, self.target_speed = cfg, target_speed
+    def __init__(self, cfg: GenConfig, target_speed=None, veh=None):
+        self.cfg = cfg
+        self.target_speed = cfg.target_speed if target_speed is None else target_speed
         self.veh = veh or VehicleConfig()
 
-    def _build(self, ego_state, d, ratio):
+    def _build(self, ego_state, d):
         dt, H = self.cfg.dt, self.cfg.horizon
         duration = H * dt
         v = max(0.0, ego_state.v.v_long)
-        vt = np.clip(self.target_speed * ratio, 0.2, self.veh.v_max)
+        vt = np.clip(self.target_speed, 0.2, self.veh.v_max)
         # Integrate a smooth speed transition instead of assuming current v is
         # already the terminal v. Zero-speed starts now have forward candidates.
         distance = (v + vt) * duration / 2
@@ -37,9 +38,8 @@ class Generation:
         """
         if track is None:
             raise ValueError("A track map is required")
-        candidates = np.stack([self._build(ego_state, d, r)
-                              for d in self.cfg.lateral_offsets
-                              for r in self.cfg.speed_ratios])
+        candidates = np.stack([self._build(ego_state, d)
+                               for d in self.cfg.lateral_offsets])
         mask = np.array([self._feasible(c, ego_state, track) for c in candidates])
         emergency = not mask.any()
         if emergency:

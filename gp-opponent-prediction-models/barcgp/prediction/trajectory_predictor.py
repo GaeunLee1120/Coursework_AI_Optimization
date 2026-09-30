@@ -5,6 +5,10 @@ from matplotlib import pyplot as plt
 import numpy as np
 import copy
 from typing import List
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+import sys
 
 # GP imports
 import gc
@@ -20,6 +24,10 @@ from barcgp.dynamics.models.model_types import DynamicBicycleConfig
 from barcgp.simulation.dynamics_simulator import DynamicsSimulator
 from barcgp.controllers.NL_MPC import NL_MPC
 from barcgp.controllers.utils.controllerTypes import *
+
+
+# MDN 추가: 학습 때 사용한 후보 좌표 순서와 추론용 체크포인트 로더를 재사용한다.
+from barcgp.prediction.mdn_controller import MDNControllerTrained
 
 
 class BasePredictor():
@@ -301,55 +309,136 @@ class GPPredictor(BasePredictor):
 #!###############################################################
 #! MDN Predictor 클래스 추가
 #!###############################################################
+# 상대의 가능한 미래 궤적 하나 (그 모드의 확률 + Vehicle Prediction)
+@dataclass
+class OpponentModePrediction:
+    probability: float
+    prediction: VehiclePrediction
+
+# ego 후보 궤적 하나에 대한 예측 결과 (ego 후보 + 상대 모드 여러 개)
+@dataclass
+class CandidateConditionedPrediction:
+    candidate: np.ndarray
+    opponent_modes: list[OpponentModePrediction]
+
+# 실제 예측을 실행하고 변환하는 클래스 (입력 준비 -> MDN 추론 -> 상대의 가능한 미래 궤적 하나 + EGO 후보 궤적 하나에 대한 예측 결과)
 class MDNPredictor(BasePredictor):
     def __init__(
         self,
         N: int,
         track: RadiusArclengthTrack,
         checkpoint_path: str,
-        device: str = "cuda",
-        n_modes: int = 3,
+        device: str = "cpu",
         cov_factor: float = 1.0,
     ):
         super().__init__(N=N, track=track)
-        self.n_modes = n_modes
         self.cov_factor = cov_factor
 
+        # MDN 추가: 저장된 설정으로 학습 당시의 Representation을 복원한다.
+        # source_codes는 GP 저장소의 형제 폴더이므로 import 경로를 연결한다.
+        workspace = Path(__file__).resolve().parents[3]
+        if str(workspace) not in sys.path:
+            sys.path.insert(0, str(workspace))
+        from source_codes.representation import Representation
+
+        with open(checkpoint_path, "rb") as file:
+            checkpoint = torch.load(file, map_location="cpu", weights_only=True)
+        rep_config = SimpleNamespace(**checkpoint["representation_config"])
+        representation = Representation(
+            rep_config, z_dim=checkpoint["representation_input_dim"]
+        )
         self.mdn = MDNControllerTrained(
             checkpoint_path=checkpoint_path,
+            representation=representation,
             device=device,
         )
+        self.horizon = checkpoint["config"]["horizon"]
+        if self.horizon < self.N - 1:
+            raise ValueError("MDN horizon must cover N-1 future simulator points")
+
+    def _as_vehicle_prediction(self, target_state, mean, scales):
+        """한 모드의 미래 [H,2]를 현재점 포함 길이 H+1의 예측으로 변환."""
+        length = self.horizon + 1
+        s = np.concatenate(([target_state.p.s], mean[:, 0]))
+        x_tran = np.concatenate(([target_state.p.x_tran], mean[:, 1]))
+
+        # MDN은 위치만 예측한다. 미래 차체 방향은 트랙 접선(e_psi=0)으로 근사한다.
+        e_psi = np.zeros(length)
+        e_psi[0] = target_state.p.e_psi
+        global_pose = [self.track.local_to_global((si, xi, ei))
+                       for si, xi, ei in zip(s, x_tran, e_psi)]
+
+        # 독립 Gaussian 두 좌표의 분산을 대각 공분산으로 놓는다.
+        sey_cov = np.zeros((length, 2, 2))
+        sey_cov[1:, 0, 0] = scales[:, 0] ** 2
+        sey_cov[1:, 1, 1] = scales[:, 1] ** 2
+        pred = VehiclePrediction(
+            t=target_state.t,
+            s=s, x_tran=x_tran, e_psi=e_psi,
+            x=np.asarray([p[0] for p in global_pose]),
+            y=np.asarray([p[1] for p in global_pose]),
+            psi=np.asarray([p[2] for p in global_pose]),
+            sey_cov=sey_cov,
+        )
+        pred.track_cov_to_local(self.track, length, self.cov_factor)
+        return pred
 
     def get_candidate_predictions(
         self,
         ego_state: VehicleState,
         target_state: VehicleState,
-        ego_candidates: list[VehiclePrediction],
+        ego_candidates: np.ndarray,
         interaction_history,
     ) -> list[CandidateConditionedPrediction]:
-        """
-        ego_candidates: C개의 후보, 각 horizon H=N
-        return: C개의 CandidateConditionedPrediction
-                각 원소에는 K개의 opponent mode가 존재
-        """
-        # 1. controller로 MDN 추론
-        # 2. candidate별 mode mean/covariance/probability 분리
-        # 3. mode마다 VehiclePrediction 생성
-        # 4. sey_cov 저장
-        # 5. track_cov_to_local() 호출
-        # 6. wrapper로 묶어서 반환
-        ...
+        """후보 C개마다 K개의 상대 궤적과 그 확률을 반환한다."""
+        if interaction_history is None:
+            raise ValueError("MDN prediction needs current interaction_history [M, 9]")
+        # MDN 추가: Generation은 현재점을 제외한 미래 [C,H,2]를 이미 반환한다.
+        candidate_array = np.asarray(ego_candidates, dtype=np.float32)
+        if candidate_array.ndim != 3 or candidate_array.shape[1:] != (self.horizon, 2):
+            raise ValueError("ego_candidates must have Generation shape [C, horizon, 2]")
+        if len(candidate_array) == 0:
+            raise ValueError("ego_candidates must contain at least one plan")
+        candidates = torch.from_numpy(candidate_array).unsqueeze(0)
+        history = torch.as_tensor(interaction_history, dtype=torch.float32)
+        if history.ndim != 2 or history.shape[1] != self.mdn.representation.z_dim:
+            raise ValueError("interaction_history must have shape [M, representation_input_dim]")
+        history = history.unsqueeze(0)
+        opponent_current = torch.tensor(
+            [[target_state.p.s, target_state.p.x_tran]], dtype=torch.float32
+        )
+        probabilities, means, scales = self.mdn.predict_modes(
+            history, candidates, opponent_current
+        )
+        probabilities = probabilities[0].cpu().numpy()
+        means = means[0].cpu().numpy()
+        scales = scales[0].cpu().numpy()
+
+        # MDN 추가: 전체 모드를 보존하고 기존 단일 궤적 호출에서는 최대 확률 모드를 선택한다.
+        results = []
+        for c, candidate in enumerate(candidate_array):
+            modes = [
+                OpponentModePrediction(
+                    probability=float(probabilities[c, k]),
+                    prediction=self._as_vehicle_prediction(
+                        target_state, means[c, k], scales[c, k]
+                    ),
+                )
+                for k in range(probabilities.shape[1])
+            ]
+            results.append(CandidateConditionedPrediction(candidate, modes))
+        return results
 
     def get_prediction(
         self,
         ego_state: VehicleState,
         target_state: VehicleState,
-        ego_prediction: VehiclePrediction,
+        ego_prediction: np.ndarray,
         tar_prediction=None,
         interaction_history=None,
     ) -> VehiclePrediction:
         """
-        기존 단일-candidate 호출과의 호환용.
+        단일 Generation 후보 [H,2]를 기존 시뮬레이터 예측 형식으로 반환한다.
         한 후보의 K개 mode 중 확률이 가장 높은 mode를 반환한다.
         """
         conditioned = self.get_candidate_predictions(

@@ -171,7 +171,8 @@ class MPCC_H2H_approx(AbstractController):
         self.u_ws = u_ws
 
     def step(self, ego_state: VehicleState, tv_state: VehicleState, tv_pred: VehiclePrediction = None,
-             policy: str = None, logger=None, num_lap=0):
+             policy: str = None, logger=None, num_lap=0,
+             reference_trajectory=None, reference_step: int = 0):
 
         # evaluate policy for behavior
         policy = self.policy_map.get(policy)
@@ -184,6 +185,29 @@ class MPCC_H2H_approx(AbstractController):
         x_ref_blocking, blocking = policy(ego_state, tv_state)
         x_ref = np.tile(x_ref_blocking, (self.N,))
         xref_scale = max(ego_state.p.s - tv_state.p.s, 0) if tv_state is not None else 0
+        speed_refs = None
+
+        # MDN 추가: 선택한 Generation 후보를 일정 구간 유지하며 MPCC의 횡방향
+        # 단계별 xref에 연결한다. 후보[0]은 현재가 아닌 다음 시점 t+dt이다.
+        if reference_trajectory is not None:
+            reference = np.asarray(reference_trajectory)
+            if reference.ndim != 2 or reference.shape[1] != 2 or len(reference) == 0:
+                raise ValueError("reference_trajectory must have shape [H, 2]")
+            if not 0 <= reference_step < len(reference):
+                raise ValueError("reference_step must be within the candidate horizon")
+            x_ref = np.array([ego_state.p.x_tran] + [
+                reference[min(reference_step + i - 1, len(reference) - 1), 1]
+                for i in range(1, self.N)
+            ])
+            # 기존 MPCC의 vlong_max_soft는 속도 상한 비용이다. 후보의 s 차분을
+            # 단계별 상한으로 넣어 진행 보상과 함께 종방향 계획을 대략 추종한다.
+            speed_refs = []
+            for i in range(self.N):
+                point = min(reference_step + i, len(reference) - 1)
+                previous_s = ego_state.p.s if point == 0 else reference[point - 1, 0]
+                speed_refs.append(max(0.0, (reference[point, 0] - previous_s) / self.dt))
+            xref_scale = 0.0
+            blocking = False
 
         # Initialize Obstacle List
         obstacle = list()
@@ -218,8 +242,9 @@ class MPCC_H2H_approx(AbstractController):
 
             if contains_parametric and contains_global:
                 for i, (s, x_tran, x, y, psi) in enumerate(
-                        zip(tv_pred.s[offs:self.N], tv_pred.x_tran[offs:self.N], tv_pred.x[offs:self.N],
-                            tv_pred.y[offs:self.N], tv_pred.psi[offs:self.N])):
+                        zip(tv_pred.s[offs:offs + self.N], tv_pred.x_tran[offs:offs + self.N],
+                            tv_pred.x[offs:offs + self.N], tv_pred.y[offs:offs + self.N],
+                            tv_pred.psi[offs:offs + self.N])):
                     if i > self.N:
                         break
                     xy_std = tv_pred.xy_cov[offs:][i] if tv_pred.xy_cov is not None else np.zeros((2, 2))
@@ -228,8 +253,9 @@ class MPCC_H2H_approx(AbstractController):
                                                         std_local_x=self.num_std_deviations * np.sqrt(xy_std[0, 0]),
                                                         std_local_y=self.num_std_deviations * np.sqrt(xy_std[1, 1]))
             elif contains_parametric:
-                for i, (s, x_tran, e_psi) in enumerate(zip(tv_pred.s[offs:self.N], tv_pred.x_tran[offs:self.N],
-                                                           tv_pred.e_psi[offs:self.N])):
+                for i, (s, x_tran, e_psi) in enumerate(zip(tv_pred.s[offs:offs + self.N],
+                                                           tv_pred.x_tran[offs:offs + self.N],
+                                                           tv_pred.e_psi[offs:offs + self.N])):
                     if i > self.N:
                         break
                     xy_std = tv_pred.xy_cov[offs:][i] if tv_pred.xy_cov is not None else np.zeros((2, 2))
@@ -242,7 +268,8 @@ class MPCC_H2H_approx(AbstractController):
             elif contains_global:
                 # TODO Add local state
                 for i, (x, y, psi) in enumerate(
-                        zip(tv_pred.x[offs:self.N], tv_pred.y[offs:self.N], tv_pred.psi[offs:self.N])):
+                        zip(tv_pred.x[offs:offs + self.N], tv_pred.y[offs:offs + self.N],
+                            tv_pred.psi[offs:offs + self.N])):
                     if i > self.N:
                         break
                     xy_std = tv_pred.xy_cov[offs:][i] if tv_pred.xy_cov is not None else np.zeros((2, 2))
@@ -250,7 +277,10 @@ class MPCC_H2H_approx(AbstractController):
                                                         std_local_x=self.num_std_deviations * np.sqrt(xy_std[0, 0]),
                                                         std_local_y=self.num_std_deviations * np.sqrt(xy_std[1, 1]))
 
-        control, info, exitflag = self.solve(ego_state, ego_state.p.s, x_ref, xref_scale, obstacle, blocking)
+        control, info, exitflag = self.solve(
+            ego_state, ego_state.p.s, x_ref, xref_scale, obstacle, blocking,
+            speed_refs=speed_refs,
+        )
 
         ego_state.u.u_a = control.u_a
         ego_state.p.s -= self.track_length*num_lap
@@ -263,7 +293,8 @@ class MPCC_H2H_approx(AbstractController):
             logger(f"X obs: {x_vals[0]}")
         return info, blocking, exitflag
 
-    def solve(self, state: VehicleState, s0, x_ref: np.array, xref_scale, obstacle: List[RectangleObstacle], blocking):
+    def solve(self, state: VehicleState, s0, x_ref: np.array, xref_scale, obstacle: List[RectangleObstacle], blocking,
+              speed_refs=None):
         if not self.initialized:
             raise (RuntimeError(
                 'MPCC controller is not initialized, run MPCC.initialize() before calling MPCC.solve()'))
@@ -347,7 +378,8 @@ class MPCC_H2H_approx(AbstractController):
                 initial_guess.append(np.zeros((2,)))
                 parameters.extend(np.array([self.Q_cs / ((1 + 2 * stageidx)), self.l_cs / ((1 + 2 * stageidx)),
                                             self.Q_ts, self.Q_vmax, self.Q_cs_e, self.l_cs_e,
-                                            self.vlong_max_soft]).reshape((7, -1)))
+                                            self.vlong_max_soft if speed_refs is None else speed_refs[stageidx]
+                                            ]).reshape((7, -1)))
 
         parameters = np.concatenate(parameters)
         initial_guess = np.concatenate(initial_guess)
@@ -854,10 +886,3 @@ class MPCC_H2H_approx(AbstractController):
                                                                                                                dslope2))))
 
         return tran_min, tran_max
-
-    mpcc.step(
-        ego_state,
-        tv_state,
-        tv_pred,
-        reference_trajectory=selected_candidate,
-    )

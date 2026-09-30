@@ -1,0 +1,111 @@
+<div id="nll-steps-viz" aria-label="NLL 계산 단계와 음의 로그 곡선">
+  <style>
+    #nll-steps-viz { color: var(--foreground); }
+    #nll-steps-viz h2 { margin: 0 0 12px; }
+    #nll-steps-viz .nll-stage { display: grid; grid-template-columns: minmax(108px, 1fr) repeat(2, minmax(88px, 1fr)); gap: 8px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); }
+    #nll-steps-viz .nll-stage.nll-header { color: var(--muted-foreground); }
+    #nll-steps-viz .nll-number { font-variant-numeric: tabular-nums; text-align: right; }
+    #nll-steps-viz .nll-result { display: flex; flex-wrap: wrap; gap: 12px 22px; padding: 12px 0 8px; }
+    #nll-steps-viz .nll-result span { white-space: nowrap; }
+    #nll-steps-viz .nll-plot { width: 100%; min-height: 260px; margin-top: 14px; }
+    #nll-steps-viz .nll-plot svg { display: block; width: 100%; }
+    #nll-steps-viz .nll-controls { margin-top: 10px; }
+    #nll-steps-viz .nll-control-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    #nll-steps-viz .nll-controls input { width: 100%; }
+    #nll-steps-viz .nll-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: middle; margin-right: 5px; }
+    #nll-steps-viz .nll-base { background: var(--viz-series-1); }
+    #nll-steps-viz .nll-alt { background: var(--viz-series-2); }
+    @media (max-width: 440px) {
+      #nll-steps-viz .nll-stage { grid-template-columns: minmax(90px, 1fr) repeat(2, minmax(66px, 1fr)); gap: 6px; }
+    }
+  </style>
+
+  <h2>NLL 계산 단계</h2>
+  <div class="nll-stage nll-header"><span>단계</span><span class="nll-number">모드 1 · 0.7</span><span class="nll-number">모드 2 · 0.3</span></div>
+  <div class="nll-stage"><span>시간 합산 log값</span><span class="nll-number">−2.0000</span><span class="nll-number">−4.0000</span></div>
+  <div class="nll-stage"><span>지수 변환한 밀도</span><span class="nll-number" data-value="mode1"></span><span class="nll-number" data-value="mode2"></span></div>
+  <div class="nll-stage"><span>가중한 기여</span><span class="nll-number" data-value="weighted1"></span><span class="nll-number" data-value="weighted2"></span></div>
+  <div class="nll-result tabular-nums" aria-label="합산 결과">
+    <span>합친 밀도 <strong data-value="combined"></strong></span>
+    <span>log 밀도 <strong data-value="log"></strong></span>
+    <span>NLL <strong data-value="nll"></strong></span>
+  </div>
+
+  <div class="nll-plot" role="img" aria-label="실제 궤적에 부여한 밀도가 증가할수록 NLL이 감소하는 곡선"></div>
+  <div class="nll-controls">
+    <div class="nll-control-head"><label for="nll-density" class="form-label">비교할 예측의 밀도</label><span class="tabular-nums" aria-live="polite" data-value="comparison"></span></div>
+    <input id="nll-density" class="form-range" type="range" min="0.05" max="0.8" step="0.005" value="0.4" aria-label="비교할 예측의 밀도">
+  </div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('nll-steps-viz');
+  const plot = root.querySelector('.nll-plot');
+  const slider = root.querySelector('#nll-density');
+  const p1 = Math.exp(-2), p2 = Math.exp(-4);
+  const weighted1 = 0.7 * p1, weighted2 = 0.3 * p2;
+  const combined = weighted1 + weighted2;
+  const loss = -Math.log(combined);
+  const setValue = (key, value) => { root.querySelector(`[data-value="${key}"]`).textContent = value; };
+  const fmt = n => n.toFixed(4);
+  setValue('mode1', fmt(p1));
+  setValue('mode2', fmt(p2));
+  setValue('weighted1', fmt(weighted1));
+  setValue('weighted2', fmt(weighted2));
+  setValue('combined', fmt(combined));
+  setValue('log', '−' + fmt(loss));
+  setValue('nll', fmt(loss));
+
+  function draw() {
+    const selected = Number(slider.value);
+    setValue('comparison', `밀도 ${fmt(selected)} → NLL ${fmt(-Math.log(selected))}`);
+    const width = Math.max(320, Math.round(plot.getBoundingClientRect().width));
+    const height = 260;
+    const left = 67, right = 20, top = 14, bottom = 53;
+    const x = p => left + (p - 0.02) / (0.82 - 0.02) * (width - left - right);
+    const y = v => top + (3.95 - v) / (3.95 - 0.1) * (height - top - bottom);
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', '밀도가 증가하면 음의 로그 손실이 감소하는 그래프');
+    const add = (tag, attrs, content) => {
+      const el = document.createElementNS(ns, tag);
+      for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, String(value));
+      if (content !== undefined) el.textContent = content;
+      svg.appendChild(el);
+      return el;
+    };
+    add('rect', {x:left,y:top,width:width-left-right,height:height-top-bottom,fill:'none',stroke:'var(--border)','stroke-width':1,'data-chart-frame':''});
+    [0.1, 0.3, 0.5, 0.7].forEach(v => {
+      add('line',{x1:x(v),y1:top,x2:x(v),y2:height-bottom,stroke:'var(--border)','stroke-width':1});
+      add('text',{x:x(v),y:height-bottom+18,'text-anchor':'middle',fill:'var(--foreground)','font-size':12},v.toFixed(1));
+    });
+    [1,2,3].forEach(v => {
+      add('line',{x1:left,y1:y(v),x2:width-right,y2:y(v),stroke:'var(--border)','stroke-width':1});
+      add('text',{x:left-9,y:y(v)+4,'text-anchor':'end',fill:'var(--foreground)','font-size':12},v.toFixed(0));
+    });
+    const points = [];
+    for (let p=0.02;p<=0.82;p+=0.005) points.push(`${x(p).toFixed(2)},${y(-Math.log(p)).toFixed(2)}`);
+    add('polyline',{points:points.join(' '),fill:'none',stroke:'var(--viz-series-1)','stroke-width':2.5});
+    const markers = [
+      {p:combined, color:'var(--viz-series-1)', label:`현재 예시 · ${fmt(loss)}`, dy:-14},
+      {p:selected, color:'var(--viz-series-2)', label:`비교 · ${fmt(-Math.log(selected))}`, dy:20},
+    ];
+    markers.forEach((m,i) => {
+      const cy = y(-Math.log(m.p));
+      add('circle',{cx:x(m.p),cy,r:6,fill:m.color});
+      let anchor = i === 0 ? 'start' : 'start';
+      let labelX = x(m.p)+9;
+      if (labelX+125>width-right) {anchor='end';labelX=x(m.p)-9;}
+      add('text',{x:labelX,y:cy+m.dy,'text-anchor':anchor,fill:'var(--foreground)','font-size':12},m.label);
+    });
+    add('text',{x:(left+width-right)/2,y:height-7,'text-anchor':'middle',fill:'var(--foreground)','font-size':12,class:'axis-title','data-axis':'x'},'실제 궤적에 부여한 밀도 p');
+    add('text',{x:15,y:(top+height-bottom)/2,transform:`rotate(-90 15 ${(top+height-bottom)/2})`,'text-anchor':'middle',fill:'var(--foreground)','font-size':12,class:'axis-title','data-axis':'y'},'NLL = −log(p)');
+    plot.replaceChildren(svg);
+  }
+  slider.addEventListener('input', draw);
+  new ResizeObserver(draw).observe(plot);
+  draw();
+})();
+</script>
