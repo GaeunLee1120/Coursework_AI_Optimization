@@ -2,7 +2,7 @@
 
 """
 같은 시나리오에서 MDN과 기존 GP/CAV/NLMPC 예측기를 실행한다.
-원래 GP 평가 루프는 scripts/original/gen_evaluation_data.py에 보존되어 있다.
+
 """
 
 import copy
