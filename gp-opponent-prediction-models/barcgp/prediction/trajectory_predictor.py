@@ -14,9 +14,9 @@ import sys
 import gc
 import torch, gpytorch
 from barcgp.visualization.barc_plotter_qt import BarcFigure
-from barcgp.prediction.gpytorch_models import MultitaskGPModelApproximate, MultitaskGPModel, \
+from barcgp.prediction.original.gpytorch_models import MultitaskGPModelApproximate, MultitaskGPModel, \
     IndependentMultitaskGPModelApproximate, ExactGPModel
-from barcgp.prediction.gp_controllers import GPControllerTrained
+from barcgp.prediction.original.gp_controllers import GPControllerTrained
 from barcgp.common.tracks.radius_arclength_track import RadiusArclengthTrack
 
 from barcgp.h2h_configs import nl_mpc_params, N

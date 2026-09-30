@@ -16,9 +16,9 @@ from barcgp.simulation.dynamics_simulator import DynamicsSimulator
 from barcgp.h2h_configs import *
 
 # All models are needed for pickle loading
-from barcgp.prediction.gpytorch_models import MultitaskGPModelApproximate, MultitaskGPModel, \
+from barcgp.prediction.original.gpytorch_models import MultitaskGPModelApproximate, MultitaskGPModel, \
     IndependentMultitaskGPModelApproximate, ExactGPModel
-from barcgp.prediction.gp_controllers import GPControllerTrained
+from barcgp.prediction.original.gp_controllers import GPControllerTrained
 from barcgp.prediction.trajectory_predictor import ConstantVelocityPredictor, ConstantAngularVelocityPredictor, \
     GPPredictor, NLMPCPredictor
 from barcgp.common.utils.scenario_utils import ScenarioDefinition

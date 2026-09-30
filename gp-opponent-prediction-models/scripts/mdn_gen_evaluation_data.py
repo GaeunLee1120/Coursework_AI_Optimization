@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
-
 """
 같은 시나리오에서 MDN과 기존 GP/CAV/NLMPC 예측기를 실행한다.
-
 """
 
 import copy
