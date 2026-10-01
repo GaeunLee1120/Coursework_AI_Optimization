@@ -10,6 +10,10 @@ from collections import deque
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+
+# Allow direct execution from scripts/ without installing barcgp.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from barcgp.common.utils.file_utils import *
 from barcgp.common.pytypes import VehicleActuation, VehicleState, BodyLinearVelocity, ParametricPose, VehiclePrediction
 from barcgp.dynamics.models.model_types import DynamicBicycleConfig

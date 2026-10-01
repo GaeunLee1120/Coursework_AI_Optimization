@@ -2,10 +2,10 @@
 Training MDN Model (Pretrained) and Execute prediction through pretrained model
 차량의 조향, 가속을 직접 제어하지는 않음.
 Backpropagation & Weight Update
-
 """
 
 from dataclasses import asdict
+from typing import Tuple
 
 import torch
 from torch import Tensor
@@ -133,7 +133,7 @@ class MDNControllerTrained:
         history: Tensor,
         ego_candidates: Tensor,
         opponent_current: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+    ) -> Tuple[Tensor, Tensor, Tensor]:
         h_t, z_o = self.representation(history.to(self.device))
         output = self.model(
             h_t,

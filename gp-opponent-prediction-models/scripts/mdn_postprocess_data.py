@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # 기존 postprocess_data.py를 복사했다. 아래 mdn_main()이 MDN 비교표의 실행 진입점이다.
 
+import sys
+from pathlib import Path
+
+# Allow direct execution from scripts/ without installing barcgp.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from typing import List
 import cProfile, pstats, io
 from pstats import SortKey

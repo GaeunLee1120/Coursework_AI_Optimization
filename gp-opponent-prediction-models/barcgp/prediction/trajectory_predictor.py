@@ -319,7 +319,7 @@ class OpponentModePrediction:
 @dataclass
 class CandidateConditionedPrediction:
     candidate: np.ndarray
-    opponent_modes: list[OpponentModePrediction]
+    opponent_modes: List[OpponentModePrediction]
 
 # 실제 예측을 실행하고 변환하는 클래스 (입력 준비 -> MDN 추론 -> 상대의 가능한 미래 궤적 하나 + EGO 후보 궤적 하나에 대한 예측 결과)
 class MDNPredictor(BasePredictor):
@@ -389,7 +389,7 @@ class MDNPredictor(BasePredictor):
         target_state: VehicleState,
         ego_candidates: np.ndarray,
         interaction_history,
-    ) -> list[CandidateConditionedPrediction]:
+    ) -> List[CandidateConditionedPrediction]:
         """후보 C개마다 K개의 상대 궤적과 그 확률을 반환한다."""
         if interaction_history is None:
             raise ValueError("MDN prediction needs current interaction_history [M, 9]")

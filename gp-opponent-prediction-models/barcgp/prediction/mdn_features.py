@@ -1,6 +1,11 @@
 """
 Create MDN inputs and training samples from saved SimData rollouts.
 Feature order here must also be used when preparing inputs for live prediction.
+
+* SimData에서 mdn prediction용으로 정제된 데이터 뽑는 파일 *
+- SimData Rollout = 주행 기록 (ev-ov) 에서 MDN Input 뽑기 = 필요한 것만 정제 하기
+- 필요한 Feature 순서 맞춰서 뽑는 파일임. 순서 필요한 이유 : Candidate Conditioned라 순서 반드시 매칭 되어 mdn에 input으로 넣어야 함.
+
 """
 
 import pickle
@@ -12,8 +17,9 @@ from torch.utils.data import Dataset
 
 
 
-# <학습용+검증용> 한 시점의 특징 순서. 학습 데이터와 실시간 HistoryBuffer가 함께 사용한다.
-# input output 순서 매겨서 쓸 수 있도록 순서 정함.
+#* <학습용+검증용> 한 시점의 특징 순서. 학습 데이터와 실시간 HistoryBuffer가 함께 사용한다.
+# 한 시점의 상태를 특징 9개로 변환하기 위한 함수인데, Representation의 Input으로 변형하기 위한 함수이다. 
+# 지금 Representation의 history buffer가 변환하는 기능이 없어서 여기에다가 작성
 def history_feature_row(ego, opponent, track, previous_accel, curvature=None, z_dim=9):
     relative_s = opponent.p.s - ego.p.s
 
@@ -37,7 +43,9 @@ def history_feature_row(ego, opponent, track, previous_accel, curvature=None, z_
     return row
 
 
-# <학습용> 저장된 SimData에서 Representation 입력 [M, 9] 만들기
+#* <학습용> 저장된 SimData에서 Representation 입력 [M, 9] 만들기
+# SimData는 이미 끝난 주행 기록이므로 그거를 
+# 과거 M개 상태로 잘라서 Representation 입력으로 만들어야함. !! (즉, 과거 M개 상태로 잘라서 만드는 것)
 def build_history_features(ego_history, target_history, track):
     if len(ego_history) != len(target_history):
         raise ValueError("ego and opponent histories must have the same length")
@@ -64,6 +72,8 @@ def encode_candidate(ego_prediction):
 
 
 # <학습용> SimData에서 입력, 정답 미래 궤적, 유효 시점 mask를 구성
+# 저장된 주행 기록에서 모델을 학습시킬 한 문제씩 만드는 클래스
+# 한 시점 t를 고르면 입력-정답-유효시점 mask
 class MDNTrajectoryDataset(Dataset):
     def __init__(self, paths, history_len: int, horizon: int):
         if history_len < 1 or horizon < 1:

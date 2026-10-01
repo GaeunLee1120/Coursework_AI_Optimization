@@ -8,6 +8,9 @@ from collections import deque
 from pathlib import Path
 import sys
 
+# Allow direct execution from scripts/ without installing barcgp.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 import numpy as np
 from barcgp.dynamics.models.model_types import DynamicBicycleConfig
 from barcgp.common.pytypes import VehicleActuation, VehicleState, BodyLinearVelocity, ParametricPose
@@ -168,6 +171,11 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
                 policy=policy_arg,
             )
             # MPCC.step()은 (info, blocking, exitflag)를 반환한다.
+            if exitflag == -100:
+                raise RuntimeError(
+                    f"FORCESPRO license error in opponent MPCC (episode {episode_id}, {policy_label}); "
+                    "check the license and regenerate the solver on this machine"
+                )
             if not info["success"]:
                 if not exitflag == 0:
                     # 기존 GP 코드
@@ -187,6 +195,11 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
                 reference_trajectory=active_candidate, reference_step=plan_step,
             )
             # ego MPCC 역시 (info, blocking, exitflag)를 반환한다.
+            if exitflag == -100:
+                raise RuntimeError(
+                    f"FORCESPRO license error in ego MPCC (episode {episode_id}, {policy_label}); "
+                    "check the license and regenerate the solver on this machine"
+                )
             if not info["success"]:
                 pass
                 # print(f"{id} infeasible")
@@ -234,6 +247,12 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
             if plan_step == gen_cfg.horizon:
                 active_candidate = None
             # print('Current time', ego_sim_state.t)
+
+    if not any(candidates is not None for candidates in candidate_sets):
+        raise RuntimeError(
+            f"Episode {episode_id} ({policy_label}) has no successful MPCC plan; "
+            "cannot save an MDN training rollout"
+        )
 
     scenario_sim_data = MDNSimData(
         scenario, len(egost_list), egost_list, tarst_list, egopred_list, tarpred_list,

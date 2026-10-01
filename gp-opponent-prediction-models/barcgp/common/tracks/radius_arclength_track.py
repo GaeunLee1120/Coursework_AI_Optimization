@@ -91,7 +91,7 @@ class RadiusArclengthTrack():
     def get_curvature_casadi_fn(self):
         sym_s = ca.SX.sym('s', 1)
         # Makes sure s is within [0, track_length]
-        sym_s_bar = ca.mod(ca.mod(sym_s, self.track_length) + self.track_length, self.track_length)
+        sym_s_bar = ca.fmod(ca.fmod(sym_s, self.track_length) + self.track_length, self.track_length)
         # Piecewise constant function mapping s to track curvature
         pw_const_curvature = ca.pw_const(sym_s_bar, self.key_pts[1:-1, 3], self.key_pts[1:, 5])
         return ca.Function('track_curvature', [sym_s], [pw_const_curvature])
@@ -101,7 +101,7 @@ class RadiusArclengthTrack():
         track_length = ca.SX.sym('track_length', 1)
         key_pts = ca.SX.sym('key_pts', 5, 6)
         # Makes sure s is within [0, track_length]
-        sym_s_bar = ca.mod(ca.mod(sym_s, track_length) + track_length, track_length)
+        sym_s_bar = ca.fmod(ca.fmod(sym_s, track_length) + track_length, track_length)
         # Piecewise constant function mapping s to track curvature
         pw_const_curvature = ca.pw_const(sym_s_bar, key_pts[1:-1, 3], key_pts[1:, 5])
         return ca.Function('track_curvature_dyn', [sym_s, track_length, key_pts], [pw_const_curvature])
@@ -113,7 +113,7 @@ class RadiusArclengthTrack():
         # TODO Replace with true if and only do the computations necessary
         def wrap_angle_ca(theta):
             return ca.if_else(theta < -ca.pi, 2*ca.pi + theta, ca.if_else(theta > ca.pi, theta - 2 * ca.pi, theta))
-        sym_s_bar = ca.mod(ca.mod(s, track_length) + track_length, track_length)
+        sym_s_bar = ca.fmod(ca.fmod(s, track_length) + track_length, track_length)
         x_s = ca.pw_const(sym_s_bar, key_pts[1:, 3], key_pts[:, 0])
         y_s = ca.pw_const(sym_s_bar, key_pts[1:, 3], key_pts[:, 1])
         psi_s = ca.pw_const(sym_s_bar, key_pts[1:, 3], key_pts[:, 2])
@@ -165,7 +165,7 @@ class RadiusArclengthTrack():
         #     abs_angs[-2:] = abs_angs[0] + 2*np.pi # Assumes that the last track segment is straight
 
         # Makes sure s is within [0, track_length]
-        sym_s_bar = ca.mod(ca.mod(sym_s, self.track_length) + self.track_length, self.track_length)
+        sym_s_bar = ca.fmod(ca.fmod(sym_s, self.track_length) + self.track_length, self.track_length)
         # Piecewise linear function mapping s to track tangent angle
         pw_lin_tangent_ang = ca.pw_lin(sym_s_bar, self.key_pts[:, 3], abs_angs)
         return ca.Function('track_tangent', [sym_s], [pw_lin_tangent_ang])
@@ -572,7 +572,7 @@ class RadiusArclengthTrack():
         def wrap_angle_ca(theta):
             return ca.if_else(theta < -ca.pi, 2 * ca.pi + theta, ca.if_else(theta > ca.pi, theta - 2 * ca.pi, theta))
 
-        sym_s_bar = ca.mod(ca.mod(s, track_length) + track_length, track_length)
+        sym_s_bar = ca.fmod(ca.fmod(s, track_length) + track_length, track_length)
         x_s = ca.pw_const(sym_s_bar, key_pts[1:, 3], key_pts[:, 0])
         y_s = ca.pw_const(sym_s_bar, key_pts[1:, 3], key_pts[:, 1])
         psi_s = ca.pw_const(sym_s_bar, key_pts[1:, 3], key_pts[:, 2])
