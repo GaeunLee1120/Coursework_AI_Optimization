@@ -100,6 +100,8 @@ def main(args=None):
 # def runSimulation(dt, t, N, scenario, id):
 #     print('Sim', id)
 
+
+#! 시뮬레이션 돌리는 함수
 # MDN 추가: 기존 GP의 단일 policy_name 대신 policy_arg와 policy_label을 받는다.
 # policy_arg는 상대 MPCC의 행동을 정하고, policy_label은 저장 경로를 구분한다.
 def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
@@ -126,6 +128,7 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
 
     egopred_list = [None] * n_iter
     tarpred_list = [None] * n_iter
+
     # MDN 추가: warmstart가 상태를 n_iter+1개 기록하므로 예측 목록도 같은 길이로 맞춘다.
     # 그래야 ego_states[i], tar_states[i], ego_preds[i], tar_preds[i]가 같은 시점 i를 가리킨다.
     egopred_list.extend([None] * (len(egost_list) - len(egopred_list)))
@@ -149,7 +152,7 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
         if tar_sim_state.p.s >= 1.9 * scenario.length or ego_sim_state.p.s >= 1.9 * scenario.length:
             break
         else:
-            # MDN 추가: 유효 후보 하나를 랜덤 선택하고 H=12스텝 동안 유지한다.
+            #* 유효 후보 하나를 랜덤 선택하고 H=12스텝 동안 유지한다.
             # Decision이 붙으면 이 선택만 교체하면 된다.
             if active_candidate is None:
                 generated = generator.generate_all(ego_sim_state, track=track_obj)
@@ -162,7 +165,7 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
             # 기존 GP 코드
             # info, b, exitflag = mpcc_tv_controller.step(tar_sim_state, tv_state=ego_sim_state, tv_pred=ego_prediction, policy=policy_name)
 
-            # MDN 추가: policy_arg로 상대 MPCC의 네 행동 중 하나를 실행해 다양한 관측 궤적을 만든다.
+            #* Policy_arg로 상대 MPCC의 네 행동 중 하나를 실행해 다양한 관측 궤적을 만든다.
             # 정책 이름은 MDN 입력이 아니며, 상대 행동은 기록된 상태 history에서 추론한다.
             info, b, exitflag = mpcc_tv_controller.step(
                 tar_sim_state,
@@ -217,6 +220,7 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
             tar_prediction = mpcc_tv_controller.get_prediction().copy()
             tar_prediction.t = tar_sim_state.t
             tar_prediction.xy_cov = np.repeat(np.diag([0.001, 0.001])[np.newaxis, :, :], 11, axis=0)
+
             # MDN 추가: 현재 tar_states[i]에서 계산한 계획을 tar_preds[i]에 기록한다.
             # tar_preds는 MPCC의 예측이며, 실제 상대 미래 정답은 이후 tar_states에서 얻는다.
             tarpred_list[-1] = tar_prediction
@@ -226,6 +230,7 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
             ego_prediction = mpcc_ego_controller.get_prediction().copy()
             ego_prediction.t = ego_sim_state.t
             ego_prediction.xy_cov = np.repeat(np.diag([0.001, 0.001])[np.newaxis, :, :], 11, axis=0)
+
             # MDN 추가: 현재 ego_states[i]에서 계산한 계획을 ego_preds[i]에 기록한다.
             # 시점 i의 ego 후보를 시점 i+1 이후 실제 상대 궤적과 짝지을 수 있게 한다.
             egopred_list[-1] = ego_prediction
