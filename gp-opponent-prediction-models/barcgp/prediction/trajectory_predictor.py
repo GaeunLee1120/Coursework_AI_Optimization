@@ -142,170 +142,6 @@ class BasePredictor():
         self.last_update.pop(vehicle_name)
         return
 
-
-class ConstantVelocityPredictor(BasePredictor):
-    '''
-    extrapolates a line from current position using current linear velocity
-
-    Does not implement state estimation or startup cycles - predicts directly off of passed state.
-    '''
-
-    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
-                       ego_prediction: VehiclePrediction, tar_prediction=None):
-        target_state.update_global_velocity_from_body()
-        t = target_state.t
-        x = target_state.x.x
-        y = target_state.x.y
-        v_x = target_state.v_x
-        v_y = target_state.v_y
-
-        t_list = np.zeros((self.N))
-        x_list = np.zeros((self.N))
-        y_list = np.zeros((self.N))
-
-        for i in range(self.N):
-            x_list[i] = x
-            y_list[i] = y
-            t_list[i] = t
-            t += self.dt
-            x += self.dt * v_x
-            y += self.dt * v_y
-
-        pred = VehiclePrediction(t=target_state.t, x=x_list, y=y_list, psi=[target_state.e.psi]*self.N) # add same psi
-        pred.xy_cov = np.repeat(np.diag([self.cov, self.cov])[np.newaxis, :, :], self.N, axis=0)
-        return pred
-
-
-class ConstantAngularVelocityPredictor(BasePredictor):
-    '''
-    extrapolates a curved line from current position using linear and angular velocity
-    '''
-
-    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
-                       ego_prediction: VehiclePrediction, tar_prediction=None):
-        target_state.update_global_velocity_from_body()
-        t = target_state.t
-        x = target_state.x.x
-        y = target_state.x.y
-        v_x = target_state.v_x
-        v_y = target_state.v_y
-        psidot = target_state.w.w_psi
-        psi = target_state.e.psi
-
-        t_list = np.zeros((self.N))
-        x_list = np.zeros((self.N))
-        y_list = np.zeros((self.N))
-        psi_list = np.zeros((self.N))
-
-        delta_psi = 0
-        for i in range(self.N):
-            x_list[i] = x
-            y_list[i] = y
-            t_list[i] = t
-            psi_list[i] = psi
-            t += self.dt
-            x += self.dt * (v_x * np.cos(delta_psi) - v_y * np.sin(delta_psi))
-            y += self.dt * (v_y * np.cos(delta_psi) + v_x * np.sin(delta_psi))
-
-
-            delta_psi += self.dt * psidot
-            psi += self.dt * psidot
-
-        pred = VehiclePrediction(t=target_state.t, x=x_list, y=y_list, psi=psi_list)
-        pred.xy_cov = np.repeat(np.diag([self.cov, self.cov])[np.newaxis, :, :], self.N, axis=0)
-        return pred
-
-class NoPredictor(BasePredictor):
-    """
-    Actually predicts nothing.
-    """
-    def __init__(self, N:int):
-        super(NoPredictor, self).__init__(N)
-
-    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
-                       ego_prediction: VehiclePrediction, tar_prediction=None):
-        return VehiclePrediction()
-
-class MPCPredictor(BasePredictor):
-    """
-    Just passes through the target vehicle prediction.
-    """
-    def __init__(self, N:int):
-        super(MPCPredictor, self).__init__(N)
-
-    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
-                       ego_prediction: VehiclePrediction, tar_prediction=None):
-        return tar_prediction
-
-
-class NLMPCPredictor(BasePredictor):
-    def __init__(self, N:int, track : RadiusArclengthTrack, cov: float = 0, v_ref : int = 1.9):
-        super(NLMPCPredictor, self).__init__(N, track)
-        self.cov = cov
-        self.v_ref = v_ref
-
-    def set_warm_start(self):
-        self.cl_dynamics_config = DynamicBicycleConfig(dt=self.dt, model_name='dynamic_bicycle_cl',
-                                                       wheel_dist_front=0.13, wheel_dist_rear=0.13)
-        self.cl_dynamics_simulator = DynamicsSimulator(0, dynamics_config=self.cl_dynamics_config, track=self.track)
-
-        nl_mpc_params.vectorize_constraints()
-
-        self.nl_mpc_controller = NL_MPC(self.cl_dynamics_simulator.model, self.track, nl_mpc_params)
-        state_ref = np.tile(np.array([self.v_ref, 0, 0, 0, 0, 0]), (N + 1, 1))  # vref = 2.0
-        self.nl_mpc_controller.set_x_ref(state_ref)
-        self.nl_mpc_controller.initialize()
-
-        state = VehicleState(t=0.0, p=ParametricPose(s=0, x_tran=0, e_psi=0), v=BodyLinearVelocity(v_long=1.2))
-        input = VehicleActuation(u_a=0.0, u_steer=0.0)
-
-        state_history_tv = [self.cl_dynamics_simulator.model.state2qu(state)[0] for _ in range(N+1)]
-        input_history_tv = [self.cl_dynamics_simulator.model.input2u(input) for _ in range(N)]
-        self.nl_mpc_controller.set_warm_start(np.array(state_history_tv), np.array(input_history_tv))
-
-    # def set_warm_start(self, state_history_vehiclestates : List[VehicleState], input_history_vehiclestates : List[VehicleActuation]):
-    #     self.cl_dynamics_config = DynamicBicycleConfig(dt=self.dt, model_name='dynamic_bicycle_cl',
-    #                                                    wheel_dist_front=0.13, wheel_dist_rear=0.13)
-    #     self.cl_dynamics_simulator = DynamicsSimulator(0, dynamics_config=self.cl_dynamics_config, track=self.track)
-    #
-    #     nl_mpc_params.vectorize_constraints()
-    #
-    #     self.nl_mpc_controller = NL_MPC(self.cl_dynamics_simulator.model, self.track, nl_mpc_params)
-    #     state_ref = np.tile(np.array([self.v_ref, 0, 0, 0, 0, 0]), (N + 1, 1))  # vref = 2.0
-    #     self.nl_mpc_controller.set_x_ref(state_ref)
-    #     self.nl_mpc_controller.initialize()
-    #
-    #     state_history_tv = [self.cl_dynamics_simulator.model.state2qu(state)[0] for state in state_history_vehiclestates]
-    #     input_history_tv = [self.cl_dynamics_simulator.model.input2u(input) for input in input_history_vehiclestates]
-    #     self.nl_mpc_controller.set_warm_start(np.array(state_history_tv), np.array(input_history_tv))
-
-    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
-                       ego_prediction: VehiclePrediction, tar_prediction=None):
-        self.nl_mpc_controller.step(target_state, env_state=None)
-        pred = self.nl_mpc_controller.get_prediction().copy()
-        pred.s = pred.s[:self.N]
-        pred.xy_cov = np.repeat(np.diag([self.cov, self.cov])[np.newaxis, :, :], self.N, axis=0)
-        return pred
-
-
-class GPPredictor(BasePredictor):
-    def __init__(self, N: int, track : RadiusArclengthTrack, policy_name: str, use_GPU: bool, M: int, model=None, cov_factor: float = 1):
-        super(GPPredictor, self).__init__(N, track)
-        gc.collect()
-        torch.cuda.empty_cache()
-        # TODO: implement map from policy -> GP model
-        self.gp = GPControllerTrained(policy_name, use_GPU, model)
-        self.M = M  # number of samples
-        self.cov_factor = cov_factor
-
-    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
-                       ego_prediction: VehiclePrediction, tar_prediction=None):
-        pred = self.gp.get_true_prediction_par(ego_state, target_state, ego_prediction, self.track, self.M)
-        # fill in covariance transformation to x,y
-        pred.track_cov_to_local(self.track, self.N, self.cov_factor)
-        return pred
-
-
 #!###############################################################
 #! MDN Predictor 클래스 추가
 #!###############################################################
@@ -314,6 +150,7 @@ class GPPredictor(BasePredictor):
 class OpponentModePrediction:
     probability: float
     prediction: VehiclePrediction
+
 
 # ego 후보 궤적 하나에 대한 예측 결과 (ego 후보 + 상대 모드 여러 개)
 @dataclass
@@ -456,3 +293,168 @@ class MDNPredictor(BasePredictor):
 
 #!###############################################################
 #!###############################################################
+
+
+# class ConstantVelocityPredictor(BasePredictor):
+#     '''
+#     extrapolates a line from current position using current linear velocity
+
+#     Does not implement state estimation or startup cycles - predicts directly off of passed state.
+#     '''
+
+#     def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
+#                        ego_prediction: VehiclePrediction, tar_prediction=None):
+#         target_state.update_global_velocity_from_body()
+#         t = target_state.t
+#         x = target_state.x.x
+#         y = target_state.x.y
+#         v_x = target_state.v_x
+#         v_y = target_state.v_y
+
+#         t_list = np.zeros((self.N))
+#         x_list = np.zeros((self.N))
+#         y_list = np.zeros((self.N))
+
+#         for i in range(self.N):
+#             x_list[i] = x
+#             y_list[i] = y
+#             t_list[i] = t
+#             t += self.dt
+#             x += self.dt * v_x
+#             y += self.dt * v_y
+
+#         pred = VehiclePrediction(t=target_state.t, x=x_list, y=y_list, psi=[target_state.e.psi]*self.N) # add same psi
+#         pred.xy_cov = np.repeat(np.diag([self.cov, self.cov])[np.newaxis, :, :], self.N, axis=0)
+#         return pred
+
+
+# class ConstantAngularVelocityPredictor(BasePredictor):
+#     '''
+#     extrapolates a curved line from current position using linear and angular velocity
+#     '''
+
+#     def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
+#                        ego_prediction: VehiclePrediction, tar_prediction=None):
+#         target_state.update_global_velocity_from_body()
+#         t = target_state.t
+#         x = target_state.x.x
+#         y = target_state.x.y
+#         v_x = target_state.v_x
+#         v_y = target_state.v_y
+#         psidot = target_state.w.w_psi
+#         psi = target_state.e.psi
+
+#         t_list = np.zeros((self.N))
+#         x_list = np.zeros((self.N))
+#         y_list = np.zeros((self.N))
+#         psi_list = np.zeros((self.N))
+
+#         delta_psi = 0
+#         for i in range(self.N):
+#             x_list[i] = x
+#             y_list[i] = y
+#             t_list[i] = t
+#             psi_list[i] = psi
+#             t += self.dt
+#             x += self.dt * (v_x * np.cos(delta_psi) - v_y * np.sin(delta_psi))
+#             y += self.dt * (v_y * np.cos(delta_psi) + v_x * np.sin(delta_psi))
+
+
+#             delta_psi += self.dt * psidot
+#             psi += self.dt * psidot
+
+#         pred = VehiclePrediction(t=target_state.t, x=x_list, y=y_list, psi=psi_list)
+#         pred.xy_cov = np.repeat(np.diag([self.cov, self.cov])[np.newaxis, :, :], self.N, axis=0)
+#         return pred
+
+# class NoPredictor(BasePredictor):
+#     """
+#     Actually predicts nothing.
+#     """
+#     def __init__(self, N:int):
+#         super(NoPredictor, self).__init__(N)
+
+#     def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
+#                        ego_prediction: VehiclePrediction, tar_prediction=None):
+#         return VehiclePrediction()
+
+# class MPCPredictor(BasePredictor):
+#     """
+#     Just passes through the target vehicle prediction.
+#     """
+#     def __init__(self, N:int):
+#         super(MPCPredictor, self).__init__(N)
+
+#     def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
+#                        ego_prediction: VehiclePrediction, tar_prediction=None):
+#         return tar_prediction
+
+
+# class NLMPCPredictor(BasePredictor):
+#     def __init__(self, N:int, track : RadiusArclengthTrack, cov: float = 0, v_ref : int = 1.9):
+#         super(NLMPCPredictor, self).__init__(N, track)
+#         self.cov = cov
+#         self.v_ref = v_ref
+
+#     def set_warm_start(self):
+#         self.cl_dynamics_config = DynamicBicycleConfig(dt=self.dt, model_name='dynamic_bicycle_cl',
+#                                                        wheel_dist_front=0.13, wheel_dist_rear=0.13)
+#         self.cl_dynamics_simulator = DynamicsSimulator(0, dynamics_config=self.cl_dynamics_config, track=self.track)
+
+#         nl_mpc_params.vectorize_constraints()
+
+#         self.nl_mpc_controller = NL_MPC(self.cl_dynamics_simulator.model, self.track, nl_mpc_params)
+#         state_ref = np.tile(np.array([self.v_ref, 0, 0, 0, 0, 0]), (N + 1, 1))  # vref = 2.0
+#         self.nl_mpc_controller.set_x_ref(state_ref)
+#         self.nl_mpc_controller.initialize()
+
+#         state = VehicleState(t=0.0, p=ParametricPose(s=0, x_tran=0, e_psi=0), v=BodyLinearVelocity(v_long=1.2))
+#         input = VehicleActuation(u_a=0.0, u_steer=0.0)
+
+#         state_history_tv = [self.cl_dynamics_simulator.model.state2qu(state)[0] for _ in range(N+1)]
+#         input_history_tv = [self.cl_dynamics_simulator.model.input2u(input) for _ in range(N)]
+#         self.nl_mpc_controller.set_warm_start(np.array(state_history_tv), np.array(input_history_tv))
+
+#     # def set_warm_start(self, state_history_vehiclestates : List[VehicleState], input_history_vehiclestates : List[VehicleActuation]):
+#     #     self.cl_dynamics_config = DynamicBicycleConfig(dt=self.dt, model_name='dynamic_bicycle_cl',
+#     #                                                    wheel_dist_front=0.13, wheel_dist_rear=0.13)
+#     #     self.cl_dynamics_simulator = DynamicsSimulator(0, dynamics_config=self.cl_dynamics_config, track=self.track)
+#     #
+#     #     nl_mpc_params.vectorize_constraints()
+#     #
+#     #     self.nl_mpc_controller = NL_MPC(self.cl_dynamics_simulator.model, self.track, nl_mpc_params)
+#     #     state_ref = np.tile(np.array([self.v_ref, 0, 0, 0, 0, 0]), (N + 1, 1))  # vref = 2.0
+#     #     self.nl_mpc_controller.set_x_ref(state_ref)
+#     #     self.nl_mpc_controller.initialize()
+#     #
+#     #     state_history_tv = [self.cl_dynamics_simulator.model.state2qu(state)[0] for state in state_history_vehiclestates]
+#     #     input_history_tv = [self.cl_dynamics_simulator.model.input2u(input) for input in input_history_vehiclestates]
+#     #     self.nl_mpc_controller.set_warm_start(np.array(state_history_tv), np.array(input_history_tv))
+
+#     def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
+#                        ego_prediction: VehiclePrediction, tar_prediction=None):
+#         self.nl_mpc_controller.step(target_state, env_state=None)
+#         pred = self.nl_mpc_controller.get_prediction().copy()
+#         pred.s = pred.s[:self.N]
+#         pred.xy_cov = np.repeat(np.diag([self.cov, self.cov])[np.newaxis, :, :], self.N, axis=0)
+#         return pred
+
+
+# class GPPredictor(BasePredictor):
+    def __init__(self, N: int, track : RadiusArclengthTrack, policy_name: str, use_GPU: bool, M: int, model=None, cov_factor: float = 1):
+        super(GPPredictor, self).__init__(N, track)
+        gc.collect()
+        torch.cuda.empty_cache()
+        # TODO: implement map from policy -> GP model
+        self.gp = GPControllerTrained(policy_name, use_GPU, model)
+        self.M = M  # number of samples
+        self.cov_factor = cov_factor
+
+    def get_prediction(self, ego_state: VehicleState, target_state: VehicleState,
+                       ego_prediction: VehiclePrediction, tar_prediction=None):
+        pred = self.gp.get_true_prediction_par(ego_state, target_state, ego_prediction, self.track, self.M)
+        # fill in covariance transformation to x,y
+        pred.track_cov_to_local(self.track, self.N, self.cov_factor)
+        return pred
+
+

@@ -1,8 +1,17 @@
 """
+
 Training MDN Model (Pretrained) and Execute prediction through pretrained model
 차량의 조향, 가속을 직접 제어하지는 않음.
-Backpropagation & Weight Update
+Backpropagation & Weight Update (한번 어떻게 학습할지)
+한 배치를 받아 Representation -> MDN -> NLL을 계산하고 
+backward()와 optimzer.step()으로 가중치를 업데이트함.
+
 """
+
+# 5개 후보의 예측 중 실행한 후보 하나를 골라 정답과 비교한다.
+# train_step()은 역전파, 가중치 업데이트를 하고
+# validate_step()은 점수만 계산한다.
+
 
 from dataclasses import asdict
 from typing import Tuple
