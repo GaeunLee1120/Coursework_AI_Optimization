@@ -1,5 +1,4 @@
 """
-
 Training MDN Model (Pretrained) and Execute prediction through pretrained model
 차량의 조향, 가속을 직접 제어하지는 않음.
 Backpropagation & Weight Update (한번 어떻게 학습할지)
@@ -117,6 +116,9 @@ class MDNController:
                 "model_state_dict": self.model.state_dict(),
                 "optimizer_state_dict": self.optimizer.state_dict(),
             }, file)
+
+
+########################################################################################
 
 
 # 추론용, 저장된 가중치를 불러옴. (실제 deployment때 씀)
