@@ -9,6 +9,8 @@ import copy
 
 import pyqtgraph as pg
 
+# 트랙의 모양과 좌표 변환을 담당하는 클래스 
+# 트랙좌표 <-> 전역 좌표 변환 함수
 
 class RadiusArclengthTrack():
     def __init__(self, track_width=None, slack=None, cl_segs=None):

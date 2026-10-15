@@ -228,25 +228,32 @@ class MDNPredictor(BasePredictor):
         interaction_history,
     ) -> List[CandidateConditionedPrediction]:
         """후보 C개마다 K개의 상대 궤적과 그 확률을 반환한다."""
+
         if interaction_history is None:
             raise ValueError("MDN prediction needs current interaction_history [M, 9]")
+
         # MDN 추가: Generation은 현재점을 제외한 미래 [C,H,2]를 이미 반환한다.
         candidate_array = np.asarray(ego_candidates, dtype=np.float32)
         if candidate_array.ndim != 3 or candidate_array.shape[1:] != (self.horizon, 2):
             raise ValueError("ego_candidates must have Generation shape [C, horizon, 2]")
         if len(candidate_array) == 0:
             raise ValueError("ego_candidates must contain at least one plan")
+
         candidates = torch.from_numpy(candidate_array).unsqueeze(0)
         history = torch.as_tensor(interaction_history, dtype=torch.float32)
+
         if history.ndim != 2 or history.shape[1] != self.mdn.representation.z_dim:
             raise ValueError("interaction_history must have shape [M, representation_input_dim]")
+
         history = history.unsqueeze(0)
         opponent_current = torch.tensor(
             [[target_state.p.s, target_state.p.x_tran]], dtype=torch.float32
         )
+
         probabilities, means, scales = self.mdn.predict_modes(
             history, candidates, opponent_current
         )
+
         probabilities = probabilities[0].cpu().numpy()
         means = means[0].cpu().numpy()
         scales = scales[0].cpu().numpy()
@@ -274,10 +281,12 @@ class MDNPredictor(BasePredictor):
         tar_prediction=None,
         interaction_history=None,
     ) -> VehiclePrediction:
+
         """
         단일 Generation 후보 [H,2]를 기존 시뮬레이터 예측 형식으로 반환한다.
         한 후보의 K개 mode 중 확률이 가장 높은 mode를 반환한다.
         """
+
         conditioned = self.get_candidate_predictions(
             ego_state=ego_state,
             target_state=target_state,
@@ -440,7 +449,7 @@ class MDNPredictor(BasePredictor):
 #         return pred
 
 
-# class GPPredictor(BasePredictor):
+class GPPredictor(BasePredictor):
     def __init__(self, N: int, track : RadiusArclengthTrack, policy_name: str, use_GPU: bool, M: int, model=None, cov_factor: float = 1):
         super(GPPredictor, self).__init__(N, track)
         gc.collect()

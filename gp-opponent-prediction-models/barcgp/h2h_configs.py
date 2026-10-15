@@ -125,7 +125,7 @@ mpcc_tv_params = MPCCApproxFullModelParams(
     Qc=75,
     Ql=500.0,
     Q_theta=30.0,
-    Q_xref=0.0,
+    Q_xref=0.0, # 수정 필요: 상대는 xref를 안 따라가므로 0으로 둔다.
     R_d=5.0,
     R_delta=25.0,
 

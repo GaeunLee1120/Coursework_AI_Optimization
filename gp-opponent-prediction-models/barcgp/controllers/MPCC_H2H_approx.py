@@ -652,7 +652,7 @@ class MPCC_H2H_approx(AbstractController):
                    ca.bilin(R_d, u_a, u_a) + ca.bilin(R_delta, u_delta, u_delta) - Q_theta * v_proj_prev * self.dt + \
                    ca.bilin(R_d, u_a_dot, u_a_dot) + ca.bilin(R_delta, u_delta_dot, u_delta_dot)
 
-            # Reference tracking cost todo: replace xtran by e_cont and test
+            # Reference tracking cost todo: replace xtran by e_cont and test 
             cost += ca.if_else(xref == -20, 0, ca.bilin(Q_xref, -e_cont - xref, -e_cont - xref))
 
             if self.slack:

@@ -5,6 +5,9 @@ import numpy as np
 
 from barcgp.common.pytypes import PythonMsg
 
+# 방정식에 넣을 설정값을 담음.
+
+#! 공통 설정
 @dataclass
 class ModelConfig(PythonMsg):
     model_name: str                 = field(default = 'model')
@@ -15,6 +18,7 @@ class ModelConfig(PythonMsg):
     install: bool                   = field(default = True)
     install_dir: str                = field(default = '~/.mpclab_common/models')
 
+#! dynamics 설정
 @dataclass
 class DynamicsConfig(ModelConfig):
     track_name: str                 = field(default = None)
@@ -26,6 +30,7 @@ class DynamicsConfig(ModelConfig):
     # Flag indicating whether dynamics are affected by exogenous noise
     noise: bool                     = field(default = False)
     noise_cov: np.ndarray           = field(default = None)
+
 
 @dataclass
 class DynamicBicycleConfig(DynamicsConfig):  # configurations for simulated vehicle model, can grow to be used elsewhere.

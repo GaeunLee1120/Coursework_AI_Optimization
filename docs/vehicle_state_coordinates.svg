@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" role="img" aria-labelledby="title desc">
+  <title id="title">VehicleState coordinate systems and VehiclePrediction arrays</title>
+  <desc id="desc">A car left of a track centerline shows global X and Y, track arclength s, positive lateral offset x_tran, global yaw psi, track tangent, body longitudinal and transverse velocities. A right panel maps these to pytypes.py fields and shows VehiclePrediction as arrays indexed by time.</desc>
+  <defs>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#2563eb"/></marker>
+    <marker id="arrow-teal" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#0f766e"/></marker>
+    <marker id="arrow-purple" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#7c3aed"/></marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1 L9 5 L1 9 Z" fill="#ea580c"/></marker>
+    <style>
+      text { font-family: 'Noto Sans CJK KR', 'Noto Sans', Arial, sans-serif; fill: #172033; }
+      .title { font-size: 30px; font-weight: 700; }
+      .subtitle { font-size: 16px; fill: #526078; }
+      .heading { font-size: 21px; font-weight: 700; }
+      .label { font-size: 17px; font-weight: 600; }
+      .small { font-size: 15px; }
+      .mono { font-family: 'DejaVu Sans Mono', Consolas, monospace; font-size: 16px; }
+      .muted { fill: #526078; }
+    </style>
+  </defs>
+
+  <rect width="1280" height="760" fill="#f7fafc"/>
+  <text x="40" y="52" class="title">One vehicle, three coordinate views</text>
+  <text x="40" y="80" class="subtitle">Labels follow barcgp/common/pytypes.py; drawing is schematic and not to scale.</text>
+
+  <rect x="38" y="102" width="766" height="612" rx="18" fill="white" stroke="#dce5ee" stroke-width="2"/>
+  <text x="65" y="140" class="heading">VehicleState(t): one instant on the track</text>
+
+  <!-- Track; the tangent points up and right. Its left side is above the centerline. -->
+  <path d="M65 422 L605 122 L715 318 L175 618 Z" fill="#e8f4f2" stroke="#b7d8d3" stroke-width="2"/>
+  <path d="M120 520 L660 220" fill="none" stroke="#0f766e" stroke-width="5" stroke-dasharray="15 10"/>
+  <text x="495" y="403" class="label" fill="#0f766e">track centerline</text>
+
+  <!-- Global axes: screen coordinates invert the physical vertical direction. -->
+  <path d="M135 625 L270 625" stroke="#2563eb" stroke-width="4" marker-end="url(#arrow-blue)"/>
+  <path d="M135 625 L135 510" stroke="#2563eb" stroke-width="4" marker-end="url(#arrow-blue)"/>
+  <text x="277" y="632" class="label" fill="#2563eb">global X</text>
+  <text x="68" y="505" class="label" fill="#2563eb">global Y</text>
+
+  <!-- Centerline arclength to projected point. -->
+  <circle cx="120" cy="520" r="7" fill="#0f766e"/>
+  <text x="79" y="553" class="small muted">s = 0</text>
+  <path d="M155 501 L355 390" stroke="#0f766e" stroke-width="4" marker-end="url(#arrow-teal)"/>
+  <text x="215" y="422" class="label" fill="#0f766e">p.s</text>
+  <circle cx="390" cy="370" r="8" fill="#0f766e"/>
+  <text x="403" y="374" class="small">P(s): centerline projection</text>
+
+  <!-- Positive Frenet lateral offset points to track left. -->
+  <path d="M389 368 L349 297" stroke="#7c3aed" stroke-width="4" marker-end="url(#arrow-purple)"/>
+  <text x="189" y="336" class="label" fill="#7c3aed">p.x_tran &gt; 0: track left</text>
+
+  <!-- Vehicle. The nose points about 20 degrees CCW from the track tangent. -->
+  <g transform="translate(348 295) rotate(40)">
+    <rect x="-31" y="-55" width="62" height="110" rx="13" fill="#334155" stroke="#142337" stroke-width="3"/>
+    <path d="M-22 -54 L0 -77 L22 -54 Z" fill="#ea580c" stroke="#142337" stroke-width="2"/>
+    <rect x="-22" y="-29" width="44" height="28" rx="6" fill="#bee3f8"/>
+    <rect x="-35" y="-37" width="7" height="23" rx="2" fill="#0f172a"/>
+    <rect x="28" y="-37" width="7" height="23" rx="2" fill="#0f172a"/>
+    <rect x="-35" y="18" width="7" height="23" rx="2" fill="#0f172a"/>
+    <rect x="28" y="18" width="7" height="23" rx="2" fill="#0f172a"/>
+    <circle cx="0" cy="0" r="5" fill="white"/>
+  </g>
+  <text x="454" y="198" class="label" fill="#ea580c">v.v_long: body forward</text>
+  <path d="M350 293 L426 202" stroke="#ea580c" stroke-width="4" marker-end="url(#arrow-orange)"/>
+  <text x="68" y="214" class="label" fill="#7c3aed">v.v_tran: body left</text>
+  <path d="M344 290 L272 228" stroke="#7c3aed" stroke-width="4" marker-end="url(#arrow-purple)"/>
+
+  <!-- Track tangent and vehicle heading, both translated to the car center. -->
+  <path d="M348 295 L432 248" stroke="#0f766e" stroke-width="3" stroke-dasharray="7 5" marker-end="url(#arrow-teal)"/>
+  <text x="443" y="253" class="small" fill="#0f766e">track tangent: ψ_track</text>
+  <text x="451" y="284" class="small" fill="#ea580c">heading: e.psi = ψ</text>
+  <text x="451" y="309" class="small">p.e_psi = ψ − ψ_track</text>
+
+  <path d="M349 300 L347 461 L430 461" fill="none" stroke="#94a3b8" stroke-width="2"/>
+  <text x="442" y="468" class="label">state.x = global (X, Y)</text>
+
+  <rect x="66" y="652" width="709" height="43" rx="10" fill="#f1f5f9"/>
+  <text x="82" y="679" class="small">w.w_psi: yaw rate (turning speed)    |    u.u_a / u.u_steer: acceleration / steering commands</text>
+
+  <rect x="824" y="102" width="418" height="612" rx="18" fill="white" stroke="#dce5ee" stroke-width="2"/>
+  <text x="850" y="140" class="heading">How the fields are grouped</text>
+
+  <rect x="850" y="160" width="364" height="101" rx="12" fill="#eff6ff"/>
+  <text x="868" y="187" class="label" fill="#2563eb">Global / world frame</text>
+  <text x="868" y="214" class="mono">state.x.x, state.x.y</text>
+  <text x="868" y="240" class="mono">state.e.psi, state.v_x, state.v_y</text>
+
+  <rect x="850" y="272" width="364" height="101" rx="12" fill="#e8f4f2"/>
+  <text x="868" y="299" class="label" fill="#0f766e">Track / Frenet frame</text>
+  <text x="868" y="326" class="mono">state.p.s, state.p.x_tran</text>
+  <text x="868" y="352" class="mono">state.p.e_psi</text>
+
+  <rect x="850" y="384" width="364" height="101" rx="12" fill="#f3eaff"/>
+  <text x="868" y="411" class="label" fill="#7c3aed">Body frame and actuation</text>
+  <text x="868" y="438" class="mono">state.v.v_long, state.v.v_tran</text>
+  <text x="868" y="464" class="mono">state.w.w_psi, state.u.*</text>
+
+  <rect x="850" y="502" width="364" height="185" rx="12" fill="#fff7ed"/>
+  <text x="868" y="532" class="label" fill="#ea580c">VehiclePrediction(t)</text>
+  <text x="868" y="559" class="small">The same quantities at indexed points:</text>
+  <text x="868" y="587" class="mono">pred.s[i], pred.x_tran[i]</text>
+  <text x="868" y="614" class="mono">pred.psi[i], pred.v_long[i]</text>
+  <circle cx="887" cy="653" r="7" fill="#ea580c"/>
+  <path d="M900 653 L1140 653" stroke="#ea580c" stroke-width="2"/>
+  <circle cx="970" cy="653" r="7" fill="#ea580c"/>
+  <circle cx="1053" cy="653" r="7" fill="#ea580c"/>
+  <circle cx="1140" cy="653" r="7" fill="#ea580c"/>
+  <text x="876" y="677" class="small muted">i=0</text>
+  <text x="1121" y="677" class="small muted">i=3</text>
+
+  <text x="40" y="744" class="small muted">Schematic: one VehicleState is a snapshot; VehiclePrediction stores coordinate sequences. The populated prediction fields depend on its producer.</text>
+</svg>

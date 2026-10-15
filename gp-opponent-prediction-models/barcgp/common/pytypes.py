@@ -80,7 +80,7 @@ class PythonMsg:
     def copy(self):
         return copy.deepcopy(self)
 
-
+# 설정을 YAML로 표현하기 위한 도우미라 차량 좌표계와는 별개
 @dataclass
 class NodeParamTemplate:
     '''
@@ -253,7 +253,7 @@ class VehicleState(PythonMsg):
     p: ParametricPose = field(default=None)  # parametric position (s,y, ths)
     pt: ParametricVelocity = field(default=None)  # parametric velocity (ds, dy, dths)
 
-    u: VehicleActuation = field(default=None)
+    u: VehicleActuation = field(default=None)   # 가속, 조향 명령
 
     lookahead: TrackLookahead = field(default=None)  # TODO Find a good field name :(
 
