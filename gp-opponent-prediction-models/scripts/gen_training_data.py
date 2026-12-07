@@ -6,7 +6,10 @@
 # 그리고 실제로 mdn_run_sim.py에서 학습된 mdn으로 상대 미래 예측 -> mpcc 제어 -> 시뮬레이터로 한 단계 이동시킴
 
 import copy
+# 2026-12-07 coursework용 수정: 수집 결과 JSON 저장 및 Windows DLL 충돌을 피할 PyTorch import 순서 설정.
+import json
 import multiprocessing as mp
+import torch  # Load PyTorch before CasADi on Windows to avoid a DLL initialization conflict.
 from collections import deque
 from pathlib import Path
 import sys
@@ -43,6 +46,11 @@ from source_codes.generation import Generation
 
 # Rollout (초기 시나리오 125개 X 각 시나리오 정책 4개)
 total_runs = 500
+# 2026-12-07 coursework용 수정: 재현용 seed, 병렬 수집 수, 기존 데이터와 구분할 저장 경로 설정.
+DATA_SEED = 0
+NUM_WORKERS = 4
+# Keep this acados pool apart from older GP/test pickles.
+POOL_DIR = Path(train_dir) / "acados_pool_v1"
 
 # 기존 GP 코드
 # policy_name = 'aggressive_blocking'
@@ -65,10 +73,58 @@ track_types = ['curve', 'chicane']
 T = 20
 
 
+# 2026-12-07 coursework용 수정: 차량 크기를 반영해 충돌·트랙 이탈·비정상 상태 검사.
+def check_rollout(ego_states, opponent_states, track):
+    """Check finite states, vehicle footprints, track boundaries and collisions."""
+    collisions = 0
+    boundary_violations = 0
+    finite = True
+    min_distance = float("inf")
+    for ego, opponent in zip(ego_states, opponent_states):
+        boxes = []
+        for state in (ego, opponent):
+            values = [state.x.x, state.x.y, state.e.psi, state.p.s,
+                      state.p.x_tran, state.v.v_long, state.v.v_tran]
+            finite = finite and bool(np.isfinite(values).all())
+            lateral_extent = 0.18 * abs(np.sin(state.p.e_psi)) + 0.10 * abs(np.cos(state.p.e_psi))
+            if abs(state.p.x_tran) + lateral_extent > track.track_width / 2 + 0.01:
+                boundary_violations += 1
+            forward = np.array([np.cos(state.e.psi), np.sin(state.e.psi)])
+            left = np.array([-forward[1], forward[0]])
+            center = np.array([state.x.x, state.x.y])
+            corners = [center + a * 0.18 * forward + b * 0.10 * left
+                       for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+            boxes.append((np.array(corners), forward, left))
+        distance = np.hypot(ego.x.x - opponent.x.x, ego.x.y - opponent.x.y)
+        min_distance = min(min_distance, float(distance))
+        overlap = True
+        for axis in (boxes[0][1], boxes[0][2], boxes[1][1], boxes[1][2]):
+            first = boxes[0][0] @ axis
+            second = boxes[1][0] @ axis
+            if first.max() < second.min() or second.max() < first.min():
+                overlap = False
+                break
+        if overlap:
+            collisions += 1
+    return {"finite": finite, "collision_frames": collisions,
+            "boundary_violation_frames": boundary_violations, "min_center_distance": min_distance}
+
+
 '''
 * Collect the actual data
 '''
 def main(args=None):
+    # 2026-12-07 coursework용 수정: 기존 저장 성공 기록을 읽어 중복 수집을 건너뛰고 이어서 실행.
+    global train_dir
+    train_dir = str(POOL_DIR)
+    POOL_DIR.mkdir(parents=True, exist_ok=True)
+    completed = {}
+    if (POOL_DIR / "manifest.json").exists():
+        previous = json.loads((POOL_DIR / "manifest.json").read_text(encoding="utf-8"))
+        for row in previous["episodes"]:
+            if row["saved"]:
+                completed[(row["episode_id"], row["policy"])] = row
+    np.random.seed(DATA_SEED)
     t = 0  # Initial time increment
 
     scen_params = ScenarioGenParams(types=track_types, egoMin=egoMin, egoMax=egoMax, tarMin=tarMin,
@@ -81,7 +137,6 @@ def main(args=None):
         raise ValueError('total_runs must be divisible by the number of opponent policies')
 
     scenarios_per_policy = total_runs // len(OPPONENT_POLICIES)
-    process_pool = mp.Pool(processes=8)
     params = []
 
     # 기존 GP 코드
@@ -90,13 +145,51 @@ def main(args=None):
 
     #! MDN을 위해 추가 수정됨: 동일한 scenario에서 각 opponent policy를 균등 실행
     for episode_id in range(scenarios_per_policy):
+        # 2026-12-07 coursework용 수정: 곡선·시케인을 번갈아 생성하고 같은 시나리오를 네 정책에 공통 사용.
+        scen_gen.types = [track_types[episode_id % len(track_types)]]
         scenario = scen_gen.genScenario()
         for policy_label, policy_arg in OPPONENT_POLICIES:
             params.append((dt, t, N, copy.deepcopy(scenario), episode_id, policy_label, policy_arg))
 
-    process_pool.starmap(runSimulation, params)
-    process_pool.close()
-    process_pool.join()
+    # 2026-12-07 coursework용 수정: 두 솔버를 먼저 빌드해 여러 수집 프로세스의 중복 컴파일 방지.
+    # Compile once before starting workers; they only load the built libraries.
+    setup_scenario = params[0][3]
+    ego_params = copy.deepcopy(mpcc_ego_params)
+    ego_params.Q_xref = 50.0
+    for config, controller_params, name in (
+            (ego_dynamics_config, ego_params, "mpcc_h2h_ego"),
+            (tar_dynamics_config, mpcc_tv_params, "mpcc_h2h_tv")):
+        simulator = DynamicsSimulator(0, config, track=setup_scenario.track)
+        controller = MPCC_H2H_approx(simulator.model, setup_scenario.track, controller_params, name=name)
+        controller.initialize()
+    # 2026-12-07 coursework용 수정: 미완료 작업을 병렬 실행하고 진행 상황·검사 결과를 manifest.json에 저장.
+    results = []
+    jobs = []
+    for param in params:
+        key = (param[4], param[5])
+        if key in completed:
+            results.append(completed[key])
+        else:
+            jobs.append(param)
+    with mp.Pool(NUM_WORKERS) as workers:
+        for result in workers.imap(run_job, jobs):
+            results.append(result)
+            with (POOL_DIR / "manifest.json").open("w", encoding="utf-8") as file:
+                json.dump({"seed": DATA_SEED, "requested_runs": total_runs,
+                           "completed_runs": len(results), "episodes": results}, file, indent=2)
+            print("Progress", len(results), "/", total_runs,
+                  "saved=", sum(row["saved"] for row in results), flush=True)
+
+
+# 2026-12-07 coursework용 수정: 한 주행의 실행 실패를 기록하고 다른 주행의 수집은 계속 진행.
+def run_job(param):
+    global train_dir
+    train_dir = str(POOL_DIR)
+    try:
+        return runSimulation(*param)
+    except RuntimeError as error:
+        return {"episode_id": param[4], "policy": param[5],
+                "track": param[3].track_type, "saved": False, "error": str(error)}
 
 
 # 기존 GP 코드
@@ -122,6 +215,10 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
     # Warmstart : pid로 몇 단계 먼저 주행시켜 mpcc의 초기 추정값을 준비
     tv_history, ego_history, _, ego_sim_state, tar_sim_state, egost_list, tarst_list = run_pid_warmstart(
         scenario, ego_dynamics_simulator, tar_dynamics_simulator, n_iter=n_iter, t=t)
+    # 2026-12-07 coursework용 수정: PID 준비 주행에서 이미 충돌·이탈한 시나리오 제외.
+    warmup_checks = check_rollout(egost_list, tarst_list, track_obj)
+    if not warmup_checks["finite"] or warmup_checks["collision_frames"] or warmup_checks["boundary_violation_frames"]:
+        raise RuntimeError("PID warm start has a collision, nonfinite state or track departure: " + str(warmup_checks))
 
     # MPCC Controller 생성
         # MDN 추가: xref 가중치만 별도 설정해 선택한 횡방향 후보를 ego MPCC가 추종한다.
@@ -135,6 +232,9 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
 
     # Opponent
     mpcc_tv_controller = MPCC_H2H_approx(tar_dynamics_simulator.model, track_obj, mpcc_tv_params, name="mpcc_h2h_tv")
+    # Give the policy's lateral blocking target an actual cost weight.
+    # 2026-12-07 coursework용 수정: 상대 정책이 정한 횡방향 차단 목표가 실제 비용에 반영되도록 가중치 설정.
+    mpcc_tv_controller.Q_xref = 50.0
     mpcc_tv_controller.initialize()
     mpcc_tv_controller.set_warm_start(*tv_history)
 
@@ -163,6 +263,9 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
 
     ego_prediction, tar_prediction = None, None
     done = False
+    # 2026-12-07 coursework용 수정: 완전 수렴과 제약 만족 근사해의 사용 횟수, 최대 제약 잔차를 별도 집계.
+    solver_counts = {"converged": 0, "feasible_iteration_limit": 0}
+    max_constraint_residual = 0.0
 
     #! <현재 상태 t부터 t+dt까지 반복문>
     while ego_sim_state.t < T and not done:
@@ -192,12 +295,10 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
                 policy=policy_arg,  # mpcc에 전달해서 실제 주행행동을 선택하는 값
             )
             # MPCC.step()은 (info, blocking, exitflag)를 반환한다.
-            if exitflag == -100: # 라이센스 문제
-                raise RuntimeError(
-                    f"FORCESPRO license error in opponent MPCC (episode {episode_id}, {policy_label}); "
-                    "check the license and regenerate the solver on this machine"
-                )
             if not info["success"]:
+                # 2026-12-07 coursework용 수정: 기존 라이선스 오류 처리 대신 acados 실패 시점·상태 코드 기록.
+                print("Opponent acados MPCC failed:", episode_id, policy_label,
+                      "t=", tar_sim_state.t, "status=", info["info"].acados_status)
                 if not exitflag == 0:
                     # 기존 GP 코드
                     # print(f"{id} infeasible", exitflag)
@@ -214,18 +315,17 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
 
 
             #* <Ego 입장>
+            solver_counts["converged" if info["info"].converged else "feasible_iteration_limit"] += 1
+            max_constraint_residual = max(max_constraint_residual, max(info["info"].residuals[1:]))
             info, b, exitflag = mpcc_ego_controller.step(
                 ego_sim_state, tv_state=tar_sim_state, tv_pred=tar_prediction,
                 reference_trajectory=active_candidate, reference_step=plan_step,
             )
             # ego MPCC 역시 (info, blocking, exitflag)를 반환한다.
-            if exitflag == -100:
-                raise RuntimeError(
-                    f"FORCESPRO license error in ego MPCC (episode {episode_id}, {policy_label}); "
-                    "check the license and regenerate the solver on this machine"
-                )
             if not info["success"]:
-                pass
+                # 2026-12-07 coursework용 수정: 실패한 제어 입력은 시뮬레이터에 적용하기 전에 중단.
+                print("Ego acados MPCC failed:", episode_id, policy_label,
+                      "t=", ego_sim_state.t, "status=", info["info"].acados_status)
                 # print(f"{id} infeasible")
                 # return
                 # MDN 추가: ego 계획이 실패하면 후보 입력으로 사용할 수 없어 이 rollout을 끝낸다.
@@ -234,7 +334,10 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
 
             # "Plan_step"은 선택한 ego 후보를 몇 번째 시점까지 실행 했는지 세는 번호 
             # 후보를 처음부터 검사       
-            if plan_step == 0:
+            solver_counts["converged" if info["info"].converged else "feasible_iteration_limit"] += 1
+            max_constraint_residual = max(max_constraint_residual, max(info["info"].residuals[1:]))
+            # 2026-12-07 coursework용 수정: 비상 감속 후보는 일반 후보 조건부 학습 샘플에서 제외.
+            if plan_step == 0 and not generated["emergency"]:
                 candidate_sets[-1] = generated["candidates"]
                 candidate_masks[-1] = generated["mask"]
                 chosen_indices[-1] = chosen_index
@@ -308,6 +411,35 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
         candidate_sets, candidate_masks, chosen_indices,
     )
 
+    # 2026-12-07 coursework용 수정: 실패 이전 정상 실행 구간 중 정답 12스텝이 모두 있는 후보 기록만 보존.
+    # 2026-12-07 coursework용 수정: 충돌·이탈·비정상 상태가 있는 주행은 저장하지 않고 사유 기록.
+    # Record failed trials too, but keep them out of the training pool.
+    # A solver failure has not been applied to the simulator. Keep only
+    # complete, successfully executed horizons before that failure.
+    complete_plans = 0
+    for i, candidate in enumerate(candidate_sets):
+        if candidate is None:
+            continue
+        if i + gen_cfg.horizon < len(egost_list):
+            complete_plans += 1
+        else:
+            candidate_sets[i] = None
+            candidate_masks[i] = None
+            chosen_indices[i] = None
+    summary = {"episode_id": episode_id, "policy": policy_label,
+               "track": scenario.track_type, "duration": float(ego_sim_state.t),
+               "states": len(egost_list), "complete_plans": complete_plans,
+               "solver_counts": solver_counts,
+               "max_constraint_residual": max_constraint_residual,
+               "terminated_by_solver": done,
+               "saved": complete_plans > 0}
+    summary["checks"] = check_rollout(egost_list, tarst_list, track_obj)
+    checks = summary["checks"]
+    summary["saved"] = summary["saved"] and checks["finite"] and checks["collision_frames"] == 0 and checks["boundary_violation_frames"] == 0
+    if not summary["saved"]:
+        summary["error"] = "MPCC failure, incomplete horizon, collision, nonfinite state or track departure; see checks"
+        return summary
+
     # 기존 GP 코드
     # root_dir = os.path.join(policy_dir, scenario.track_type)
     # create_dir(path=root_dir)
@@ -318,6 +450,7 @@ def runSimulation(dt, t, N, scenario, episode_id, policy_label, policy_arg):
     root_dir = os.path.join(train_dir, policy_label, scenario.track_type)
     create_dir(path=root_dir)
     pickle_write(scenario_sim_data, os.path.join(root_dir, str(episode_id) + '.pkl'))
+    return summary
 
 
 if __name__ == '__main__':

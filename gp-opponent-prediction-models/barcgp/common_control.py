@@ -19,8 +19,7 @@ from barcgp.h2h_configs import *
 from barcgp.prediction.original.gpytorch_models import MultitaskGPModelApproximate, MultitaskGPModel, \
     IndependentMultitaskGPModelApproximate, ExactGPModel
 from barcgp.prediction.original.gp_controllers import GPControllerTrained
-from barcgp.prediction.trajectory_predictor import ConstantVelocityPredictor, ConstantAngularVelocityPredictor, \
-    GPPredictor, NLMPCPredictor
+# 2026-12-07 coursework용 수정: 사용하지 않는 예측기 import를 제거해 NLMPCPredictor 의존성 오류 방지.
 from barcgp.common.utils.scenario_utils import ScenarioDefinition
 
 

@@ -2,16 +2,20 @@
 import warnings
 from typing import List
 
-import casadi
 import numpy as np
 
 import casadi as ca
 
-import sys, os, pathlib
+import os
+import pathlib
+import tempfile
+import time
+import hashlib
+from types import SimpleNamespace
 
-sys.path.append(os.path.join(os.path.expanduser('~'), 'forces_pro_client'))
-import forcespro
-import forcespro.nlp
+# 2026-12-07 coursework용 수정: FORCESPRO 의존성을 acados 모델·솔버로 교체.
+from acados_template import AcadosModel, AcadosOcp, AcadosOcpSolver
+from acados_template import ocp_get_default_cmake_builder
 
 from barcgp.dynamics.models.dynamics_models import CasadiDynamicsModel
 from barcgp.common.pytypes import VehicleState, VehicleActuation, VehiclePrediction
@@ -19,14 +23,14 @@ from barcgp.dynamics.models.obstacle_types import RectangleObstacle
 
 from barcgp.controllers.abstract_controller import AbstractController
 from barcgp.controllers.utils.controllerTypes import MPCCApproxFullModelParams
-from barcgp.common.utils.file_utils import *
-from dataclasses import fields
 
 
 class MPCC_H2H_approx(AbstractController):
     """
     Using MPCC Lag and contouring approximation!
     """
+    # 2026-12-07 coursework용 수정: 같은 설정의 솔버와 동역학 함수를 에피소드 간 재사용.
+    _solver_cache = {}
 
     def __init__(self, dynamics, track, control_params=MPCCApproxFullModelParams(), name=None, track_name=None):
 
@@ -113,6 +117,9 @@ class MPCC_H2H_approx(AbstractController):
                           'r', 'x_ob', 'y_ob', 's', 'psi_ob', 'l_ob', 'w_ob', 'deactivate_ob']
 
         self.half_width = track.half_width
+        # 2026-12-07 coursework용 수정: 단계별 곡률과 중심선 근사 기준을 솔버 입력에 추가.
+        self.pvars.append("stage_curvature")
+        self.pvars.extend(["reference_s", "reference_x", "reference_y", "reference_psi"])
         self.track_length = track.track_length
 
         self.num_std_deviations = control_params.num_std_deviations
@@ -133,7 +140,7 @@ class MPCC_H2H_approx(AbstractController):
         self.options = None
         self.solver = None
         if name is None:
-            self.solver_name = 'MPCC_H2H_solver_forces_pro'
+            self.solver_name = 'MPCC_H2H_solver_acados'
         else:
             self.solver_name = name
         self.state_input_prediction = VehiclePrediction()
@@ -146,12 +153,11 @@ class MPCC_H2H_approx(AbstractController):
         self.n_sol_count = 0
 
     def initialize(self):
-        if self.solver_dir:
-            self.solver_dir = pathlib.Path(self.solver_dir).expanduser()  # allow the use of ~
-            self._load_solver(self.solver_dir)
-        else:
-            self._build_solver()
-
+        # 2026-12-07 coursework용 수정: acados 초기화 후 이전 에피소드의 내부 상태 초기화.
+        # Existing solver_dir points to FORCESPRO binaries. acados generates its
+        # own solver and reuses it for later episodes in the same worker process.
+        self._build_solver()
+        self.solver.reset()  # A new episode must not inherit old dual variables.
         self.initialized = True
 
     def get_prediction(self):
@@ -310,7 +316,6 @@ class MPCC_H2H_approx(AbstractController):
 
         # Set up real-time parameters, warm-start, and key_pts declaration
         parameters = []
-        initial_guess = []
         key_pts = []
         current_s = state.p.s
         while current_s < 0: current_s += self.track.track_length
@@ -341,9 +346,6 @@ class MPCC_H2H_approx(AbstractController):
             if obstacle[stageidx].h == 0:
                 obs_deactivate = True
 
-            initial_guess.append(self.x_ws[stageidx])  # x
-            initial_guess.append(self.u_ws[stageidx])  # u
-            initial_guess.append(self.u_ws[stageidx - 1])  # u_prev
             stage_p = []
             stage_p.append(obstacle[stageidx].std_local_x)
             stage_p.append(obstacle[stageidx].std_local_y)
@@ -353,7 +355,8 @@ class MPCC_H2H_approx(AbstractController):
             stage_p.append(stageidx)
             stage_p.append(obstacle[stageidx].x_tran if not blocking else -100)
             stage_p.append(obstacle[stageidx].s if not blocking else -100)
-            stage_p.append((obstacle[stageidx - 1].s if stageidx > 0 else np.inf) if not blocking else -100)
+            # 2026-12-07 coursework용 수정: 첫 단계의 미사용 상대 위치에 무한대 대신 유한한 값 전달.
+            stage_p.append((obstacle[stageidx - 1].s if stageidx > 0 else -100.0) if not blocking else -100)
             stage_p.extend(key_pts[0])
             stage_p.extend(key_pts[1])
             stage_p.extend(key_pts[2])
@@ -375,30 +378,76 @@ class MPCC_H2H_approx(AbstractController):
 
             # 2 slack constraints, 4 cost variables
             if self.slack:
-                initial_guess.append(np.zeros((2,)))
                 parameters.extend(np.array([self.Q_cs / ((1 + 2 * stageidx)), self.l_cs / ((1 + 2 * stageidx)),
                                             self.Q_ts, self.Q_vmax, self.Q_cs_e, self.l_cs_e,
                                             self.vlong_max_soft if speed_refs is None else speed_refs[stageidx]
                                             ]).reshape((7, -1)))
+            # 2026-12-07 coursework용 수정: 곡률과 중심선 기준은 한 번의 최적화 동안 고정하고 매 제어 시점 갱신.
+            # Freeze curvature along the warm start for this solve. The
+            # piecewise track curvature otherwise makes RK4 discontinuous
+            # when an optimized state crosses a straight/curve boundary.
+            curvature_s = state.p.s if stageidx == 0 else self.x_ws[stageidx, 7]
+            curvature = float(self.dynamics.get_curvature(curvature_s))
+            parameters.append(np.array([curvature]))
+            theta_ref = state.p.s if stageidx == 0 else self.x_ws[stageidx, 9]
+            reference_x, reference_y, reference_psi = self.track.local_to_global((theta_ref, 0.0, 0.0))
+            parameters.append(np.array([theta_ref, reference_x, reference_y, reference_psi]))
 
         parameters = np.concatenate(parameters)
-        initial_guess = np.concatenate(initial_guess)
+        # 2026-12-07 coursework용 수정: 현재 상태에서 입력 계획을 재적분해 초기 추정 경로 구성.
+        # acados uses one parameter vector per shooting stage.
+        stage_parameters = parameters.reshape(self.N, len(self.pvars))
+        initial_state = np.concatenate((x, [state.p.s, state.p.s], self.u_prev))
 
-        # problem dictionary, arrays have to be flattened
-        problem = dict()
-        problem["xinit"] = np.concatenate((np.append(np.append(x, state.p.s), state.p.s), self.u_prev))
-        problem["all_parameters"] = parameters
-        problem["x0"] = initial_guess
+        state_guess = initial_state.copy()
+        for k in range(self.N):
+            input_guess = np.concatenate((self.u_ws[k], [0.0, 0.0]))
+            self.solver.set(k, "p", stage_parameters[k])
+            self.solver.set(k, "x", state_guess)
+            self.solver.set(k, "u", input_guess)
+            state_guess = np.asarray(self._stage_dynamics(state_guess, input_guess, stage_parameters[k])).reshape(-1)
+        self.solver.set(self.N, "x", state_guess)
 
-        output, exitflag, solve_info = self.solver.solve(problem)
+        self.solver.set(0, "lbx", initial_state)
+        self.solver.set(0, "ubx", initial_state)
+        # 2026-12-07 coursework용 수정: 20회 계산 후 필요할 때 80회 추가 계산, 원래 상태 코드와 잔차 보존.
+        start_time = time.perf_counter()
+        self.solver.options_set("max_iter", 20)
+        status = self.solver.solve()
+        residuals = self.solver.get_residuals()
+        if status == 2 and (not np.isfinite(residuals).all() or np.max(residuals[1:]) > 1e-4):
+            self.solver.options_set("max_iter", 80)
+            status = self.solver.solve()
+            residuals = self.solver.get_residuals()
+        elapsed = time.perf_counter() - start_time
+        feasible = np.isfinite(residuals).all() and np.max(residuals[1:]) <= 1e-4
+        finite_solution = True
+        for k in range(self.N + 1):
+            finite_solution = finite_solution and np.isfinite(self.solver.get(k, "x")).all()
+            if k < self.N:
+                finite_solution = finite_solution and np.isfinite(self.solver.get(k, "u")).all()
+        # Status 2 means the SQP iteration limit, not convergence. A feasible
+        # approximate MPC solution can still drive the simulator. Keep its
+        # raw status and residuals so dataset audits can distinguish it.
+        # 2026-12-07 coursework용 수정: 완전 수렴과 제약을 만족한 반복 한도 해를 구분해 사용.
+        usable = finite_solution and feasible and status in (0, 2)
+        exitflag = 1 if usable else -1
+        solve_info = SimpleNamespace(solvetime=elapsed, acados_status=status,
+                                     residuals=residuals.tolist(), converged=status == 0)
+
+        # 2026-12-07 coursework용 수정: acados의 단계별 출력을 기존 MPCC 예측·제어 반환 형식에 연결.
+        output = {}
+        if exitflag == 1:
+            for k in range(self.N):
+                solution_state = self.solver.get(k, "x")
+                solution_input = self.solver.get(k, "u")
+                output["x%02d" % (k + 1)] = np.concatenate(
+                    (solution_state[:self.n], solution_input[:self.d])
+                )
 
         if exitflag == 1:
-            if exitflag == 0:
-                info = {"success": False, "return_status": "Successfully Solved", "solve_time": solve_info.solvetime,
-                        "info": solve_info}
-            else:
-                info = {"success": True, "return_status": "Successfully Solved", "solve_time": solve_info.solvetime,
-                        "info": solve_info}
+            info = {"success": True, "return_status": "Converged" if status == 0 else "Feasible iteration limit",
+                    "solve_time": solve_info.solvetime, "info": solve_info}
 
             for k in range(self.N):
                 sol = output["x%02d" % (k + 1)]
@@ -443,71 +492,20 @@ class MPCC_H2H_approx(AbstractController):
 
         return control, info, exitflag
 
-    def _load_solver(self, solver_dir):
-        solver_found = True
-
-        params_path = os.path.join(solver_dir, 'params.pkl')
-        if not dir_exists(params_path):
-            print("====================")
-            print("Config File does not exist, rebuilding and saving config file to", params_path, "...")
-            print("====================")
-            solver_found = False
-        else:
-            dbfile = open(params_path, 'rb')
-            p = pickle.load(dbfile)
-            params = p[0]
-            t_name = p[1]
-            dbfile.close()
-            if solver_found:
-                for field in fields(params):
-                    if not field.name == "solver_dir":
-                        if hasattr(getattr(params, field.name), '__len__'):
-                            if not np.array_equal(getattr(params, field.name),
-                                                  getattr(self.control_params, field.name)):
-                                solver_found = False
-                                print("====================")
-                                print(
-                                    "Config File does not match the config this solver was built for, difference found in "
-                                    "field", field.name, "and possibly others!")
-                                print("Rebuilding ...")
-                                print("====================")
-                                break
-                        else:
-                            if not (getattr(params, field.name) == getattr(self.control_params, field.name)):
-                                solver_found = False
-                                print("====================")
-                                print(
-                                    "Config File does not match the config this solver was built for, difference found in field",
-                                    field.name, ":", getattr(params, field.name), "/",
-                                    getattr(self.control_params, field.name), "(current/config), and possibly others!")
-                                print("Rebuilding ...")
-                                print("====================")
-                                break
-            if solver_found and self.all_tracks and self.track_name == 'track':
-                print('Controller built for short scenario tracks, usually performs poorly on full track, consider '
-                      'rebuilding!')
-            elif solver_found and (not self.all_tracks) and (not t_name == self.track_name):
-                if self.track_name is None:
-                    print('Controller built ONLY for track "', t_name,
-                          '" while current track is unknown (None). Consider rebuilding if not intended!')
-                else:
-                    solver_found = False
-                    print("====================")
-                    print('Controller built ONLY for track "', t_name, '" which differs from "', self.track_name, '"')
-                    print('Rebuilding ...')
-                    print("====================")
-            elif solver_found and (not self.all_tracks) and (not t_name == "track"):
-                print('Controller build ONLY for one instance of track type "', t_name,
-                      '", rebuild if this is not intended!')
-
-        if solver_found:
-            print('Found matching config file for solver', self.solver_name)
-        else:
-            self._build_solver()
-
-        self.solver = forcespro.nlp.Solver.from_directory(solver_dir)
-
     def _build_solver(self):
+        # 2026-12-07 coursework용 수정: 기존 비용·제약을 연결한 acados OCP 생성과 솔버 재사용.
+        if not self.slack:
+            raise NotImplementedError("acados MPCC currently requires slack=True")
+        cache_key = (
+            self.solver_name,
+            repr(self.control_params),
+            repr(self.dynamics.model_config),
+            self.all_tracks,
+        )
+        if cache_key in self._solver_cache:
+            self.solver, self._stage_dynamics = self._solver_cache[cache_key]
+            return
+
         def nonlinear_ineq(z, p):
             # Extract states
             posx = z[self.zvars.index('posx')]
@@ -568,10 +566,10 @@ class MPCC_H2H_approx(AbstractController):
             i3 = (c * dx3 - s * dy3) ** 2 * 1 / (a ** 2 + 0.0001) + (s * dx3 + c * dy3) ** 2 * 1 / (b ** 2 + 0.001)
             i4 = (c * dx4 - s * dy4) ** 2 * 1 / (a ** 2 + 0.0001) + (s * dx4 + c * dy4) ** 2 * 1 / (b ** 2 + 0.001)
 
-            obsval1 = casadi.if_else(deactivate_ob == 1, 2, i1)
-            obsval2 = casadi.if_else(deactivate_ob == 1, 2, i2)
-            obsval3 = casadi.if_else(deactivate_ob == 1, 2, i3)
-            obsval4 = casadi.if_else(deactivate_ob == 1, 2, i4)
+            obsval1 = ca.if_else(deactivate_ob == 1, 2, i1)
+            obsval2 = ca.if_else(deactivate_ob == 1, 2, i2)
+            obsval3 = ca.if_else(deactivate_ob == 1, 2, i3)
+            obsval4 = ca.if_else(deactivate_ob == 1, 2, i4)
 
             # Concatenate
             hval = ca.vertcat(-1, 1, obsval1, obsval2, obsval3, obsval4)
@@ -637,8 +635,13 @@ class MPCC_H2H_approx(AbstractController):
             u_delta_dot = u_delta - u_delta_prev
 
             # Approximate linearized contouring and lag error
-            xt_hat, yt_hat, psit = self.track.local_to_global_ca(theta, 0, 0, ca.transpose(
-                ca.horzcat(kp1, kp2, kp3, kp4, kp5)), t_l, self.all_tracks)
+            # 2026-12-07 coursework용 수정: 직선·곡선 경계의 최적화 불안정을 줄이도록 중심선을 선형 근사.
+            # Linearize the centerline at each warm-start progress value.
+            # This is the local contour/lag approximation used by MPCC.
+            psit = p[self.pvars.index("reference_psi")]
+            delta_s = theta - p[self.pvars.index("reference_s")]
+            xt_hat = p[self.pvars.index("reference_x")] + ca.cos(psit) * delta_s
+            yt_hat = p[self.pvars.index("reference_y")] + ca.sin(psit) * delta_s
             sin_psit = ca.sin(psit)
             cos_psit = ca.cos(psit)
             e_cont = -sin_psit * (xt_hat - posx) + cos_psit * (yt_hat - posy)
@@ -684,6 +687,14 @@ class MPCC_H2H_approx(AbstractController):
 
             return ca.vertcat(u_a_dot, u_delta_dot, v_proj_dot)
 
+        # 2026-12-07 coursework용 수정: 제어기 내부 RK4에는 단계별 고정 곡률 사용. 시뮬레이터 모델은 별도 유지.
+        dynamics = self.dynamics
+        kappa = ca.SX.sym("stage_kappa")
+        ds = (dynamics.sym_vx * ca.cos(dynamics.sym_epsi) - dynamics.sym_vy * ca.sin(dynamics.sym_epsi)) / (1 - dynamics.sym_xtran * kappa)
+        dq = ca.vertcat(dynamics.sym_dq_f[:6], dynamics.sym_psidot - kappa * ds,
+                        ds, dynamics.sym_dxtran)
+        smooth_dynamics = ca.Function("mpcc_fixed_curvature", [dynamics.sym_q, dynamics.sym_u, kappa], [dq])
+
         def stage_equality_constraint(z, p):
             q = z[:self.n - 2]
             # Get u states, shifted by two due to extra approximation states
@@ -694,105 +705,153 @@ class MPCC_H2H_approx(AbstractController):
             kp4 = p[self.pvars.index('kp4_0'):self.pvars.index('kp4_0') + 6]
             kp5 = p[self.pvars.index('kp5_0'):self.pvars.index('kp5_0') + 6]
             t_l = p[self.pvars.index('track_length')]
-            if self.all_tracks:
-                integrated = self.dynamics.f_d_rk4_forces(q, t_l, ca.transpose(ca.horzcat(kp1, kp2, kp3, kp4, kp5)),
-                                                          u[:-1])
-            else:
-                integrated = self.dynamics.f_d_rk4(q, u[:-1])
+            integrated = q
+            curvature = p[self.pvars.index("stage_curvature")]
+            for _ in range(dynamics.M):
+                h = dynamics.h
+                a1 = smooth_dynamics(integrated, u[:-1], curvature)
+                a2 = smooth_dynamics(integrated + h * a1 / 2, u[:-1], curvature)
+                a3 = smooth_dynamics(integrated + h * a2 / 2, u[:-1], curvature)
+                a4 = smooth_dynamics(integrated + h * a3, u[:-1], curvature)
+                integrated = integrated + h * (a1 + 2 * a2 + 2 * a3 + a4) / 6
             # theta next is theta prev + vk/Ts
             return ca.vertcat(integrated, z[self.zvars.index('theta')] + z[self.zvars.index('v_proj')] * self.dt,
                               q[self.zvars.index('s')], u)
 
-        # Forces model
-        self.model = forcespro.nlp.SymbolicModel(self.N)
+        # Original FORCES stage: z = [vehicle state (11), input (3),
+        # previous input (3), obstacle slack (2)].
+        # In acados the previous input becomes part of the state and the
+        # explicit slacks become two extra controls.
+        # 2026-12-07 coursework용 수정: 이전 입력을 상태에, 기존 명시적 slack을 추가 입력에 배치.
+        model = AcadosModel()
+        signature = pathlib.Path(__file__).read_bytes() + repr(cache_key).encode()
+        model.name = self.solver_name + "_" + hashlib.sha256(signature).hexdigest()[:12]
+        model.x = ca.SX.sym("x", self.n + self.d)
+        model.u = ca.SX.sym("u", self.d + 2)
+        model.p = ca.SX.sym("p", len(self.pvars))
+        z = ca.vertcat(
+            model.x[:self.n],
+            model.u[:self.d],
+            model.x[self.n:],
+            model.u[self.d:],
+        )
 
-        # Number of parameters
-        self.model.nvar = self.n + self.d + self.d  # Stage variables z = [x, theta, u, u_prev]
+        model.disc_dyn_expr = stage_equality_constraint(z, model.p)
+        self._stage_dynamics = ca.Function("mpcc_stage_step", [model.x, model.u, model.p], [model.disc_dyn_expr])
+        model.cost_expr_ext_cost = objective_cost(z, model.p)
+        model.cost_expr_ext_cost_e = 0 * model.x[0]
+        nonlinear = ca.vertcat(
+            nonlinear_ineq(z, model.p),
+            stage_input_rate_constraint(z, model.p),
+        )
+        model.con_h_expr = nonlinear
+        model.con_h_expr_0 = nonlinear
 
-        if self.slack:
-            self.model.nvar += 1 + 1  # Stage variables z = [x, u, u_prev, 1 slacks, 1 extreme slack]
+        # 2026-12-07 coursework용 수정: SQP·HPIPM, Hessian 보정, 허용 오차 등 acados 계산 설정.
+        ocp = AcadosOcp()
+        ocp.model = model
+        ocp.solver_options.N_horizon = self.N
+        ocp.solver_options.tf = self.N * self.dt
+        ocp.solver_options.integrator_type = "DISCRETE"
+        ocp.solver_options.qp_solver = "PARTIAL_CONDENSING_HPIPM"
+        ocp.solver_options.nlp_solver_type = "SQP"
+        ocp.solver_options.hessian_approx = "EXACT"
+        ocp.solver_options.levenberg_marquardt = 10.0
+        # Constraint curvature can make the QP indefinite. Keep the cost
+        # Hessian, project its negative eigenvalues, and linearize constraints.
+        ocp.solver_options.exact_hess_dyn = 0
+        ocp.solver_options.exact_hess_constr = 0
+        ocp.solver_options.regularize_method = "PROJECT"
+        ocp.solver_options.qp_solver_ric_alg = 0
+        ocp.solver_options.qp_solver_cond_ric_alg = 0
+        ocp.solver_options.qp_solver_iter_max = 100
+        ocp.solver_options.nlp_solver_tol_stat = 1e-4
+        ocp.solver_options.nlp_solver_tol_eq = 1e-4
+        ocp.solver_options.nlp_solver_tol_ineq = 1e-4
+        ocp.solver_options.nlp_solver_tol_comp = 1e-4
+        ocp.solver_options.nlp_qp_tol_strategy = "FIXED_QP_TOL"
+        ocp.solver_options.qp_solver_tol_stat = 1e-6
+        ocp.solver_options.qp_solver_tol_eq = 1e-6
+        ocp.solver_options.qp_solver_tol_ineq = 1e-6
+        ocp.solver_options.qp_solver_tol_comp = 1e-6
+        ocp.solver_options.globalization = "MERIT_BACKTRACKING"
+        ocp.solver_options.globalization_line_search_use_sufficient_descent = 1
+        ocp.solver_options.nlp_solver_max_iter = 80
+        ocp.solver_options.print_level = 0
+        ocp.cost.cost_type = "EXTERNAL"
+        ocp.cost.cost_type_e = "EXTERNAL"
+        ocp.parameter_values = np.zeros(len(self.pvars))
 
-        self.model.nh = self.d + 6  # of inequality constraints
+        # 2026-12-07 coursework용 수정: 상태·입력 범위와 비선형·입력 변화량 제약을 acados에 연결.
+        # The FORCES model constrains all shooting stages. x0 is overwritten
+        # with the measured vehicle state before each solve.
+        state_lb = np.concatenate(
+            (self.state_lb, [self.state_lb[self.zvars.index("s")]], self.input_lb)
+        )
+        state_ub = np.concatenate(
+            (self.state_ub, [self.state_ub[self.zvars.index("s")]], self.input_ub)
+        )
+        finite_state = np.flatnonzero(np.isfinite(state_lb) | np.isfinite(state_ub))
+        ocp.constraints.idxbx = finite_state
+        ocp.constraints.lbx = np.maximum(state_lb[finite_state], -1e10)
+        ocp.constraints.ubx = np.minimum(state_ub[finite_state], 1e10)
+        ocp.constraints.x0 = np.zeros(self.n + self.d)
 
-        self.model.neq = self.n + self.d  # of equality constraints
-        self.model.npar = len(self.pvars)  # number of real-time parameters (p)
+        input_lb = np.concatenate((self.input_lb, [0.0, 0.0]))
+        input_ub = np.concatenate((self.input_ub, [1.0, 15.0]))
+        ocp.constraints.idxbu = np.arange(self.d + 2)
+        ocp.constraints.lbu = input_lb
+        ocp.constraints.ubu = input_ub
 
-        self.model.objective = lambda z, p: objective_cost(z, p)
+        constraint_lb = np.concatenate(
+            ([-1e10, 0.0, 1.0, 1.0, 1.0, 1.0], self.input_rate_lb * self.dt)
+        )
+        constraint_ub = np.concatenate(
+            ([0.0, 1e10, 1e10, 1e10, 1e10, 1e10], self.input_rate_ub * self.dt)
+        )
+        constraint_lb = np.maximum(constraint_lb, -1e10)
+        constraint_ub = np.minimum(constraint_ub, 1e10)
+        ocp.constraints.lh = constraint_lb
+        ocp.constraints.uh = constraint_ub
+        ocp.constraints.lh_0 = constraint_lb
+        ocp.constraints.uh_0 = constraint_ub
 
-        # dynamics only in state Variables
-        stage_E_q = np.hstack((np.eye(self.n), np.zeros((self.n, self.d + self.d))))
-        stage_E_u = np.hstack((np.zeros((self.d, self.n + self.d)), np.eye(self.d)))
-        stage_E = np.vstack((stage_E_q, stage_E_u))
+        # 2026-12-07 coursework용 수정: 빌드된 acados 경로 확인, 솔버 코드 생성·캐시 경로 설정.
+        acados_root = os.environ.get("ACADOS_SOURCE_DIR")
+        if not acados_root:
+            raise RuntimeError(
+                "Set ACADOS_SOURCE_DIR to the built acados source directory"
+            )
+        acados_root = pathlib.Path(acados_root).resolve()
+        library_dir = acados_root / "lib"
+        if not library_dir.exists():
+            raise RuntimeError("acados libraries are missing: " + str(library_dir))
+        ocp.acados_lib_path = str(library_dir).replace(os.sep, "/")
+        export_dir = pathlib.Path(tempfile.gettempdir()) / "barcgp_acados" / model.name
+        export_dir.mkdir(parents=True, exist_ok=True)
+        ocp.code_gen_options.code_export_directory = str(export_dir).replace(os.sep, "/")
+        reuse = (export_dir / (model.name + ".json")).exists()
 
-        # Equality constraints
-        if self.slack:
-            stage_E = np.hstack((stage_E, np.zeros((stage_E.shape[0], 1))))
-            stage_E = np.hstack((stage_E, np.zeros((stage_E.shape[0], 1))))
-            # stage_E = np.hstack((stage_E, np.zeros((stage_E.shape[0], 1))))  # TODO
-
-        self.model.E = stage_E
-        self.model.eq = stage_equality_constraint
-
-        # Inequality constraint bounds
-        self.model.ineq = lambda z, p: ca.vertcat(nonlinear_ineq(z, p),  # ego, enemy states
-                                                  stage_input_rate_constraint(z, p))
-
-        # Nonlinear constraint bounds
-        # upper_track_bound, lower_track_bound, obsval1, obsval2, obsval3, obsval4
-
-        self.model.hu = np.concatenate((np.array([0.0, ca.inf, ca.inf, ca.inf, ca.inf, ca.inf]),
-                                        self.input_rate_ub * self.dt))  # upper bound for nonlinear constraints, pg. 23 of FP manual
-        self.model.hl = np.concatenate((np.array([-ca.inf, 0.0, 1.0, 1.0, 1.0, 1.0]), self.input_rate_lb * self.dt))
-
-        # Input box constraints
-        if self.slack:
-            self.model.ub = np.concatenate(
-                (self.state_ub, [self.state_ub[self.zvars.index('s')]], self.input_ub, self.input_ub, np.array([1]), np.array([
-                    15])))  # [x, u, u_prev, obs_slack, track_slack, obs_slack_e] track slack is constrained t 100 to avoid INF
-            self.model.lb = np.concatenate(
-                (self.state_lb, [self.state_lb[self.zvars.index('s')]], self.input_lb, self.input_lb,
-                 np.array([0]), np.array([0])))  # [x, u, u_prev, obs_slack, track_slack]
+        # 2026-12-07 coursework용 수정: Windows에서는 Visual Studio CMake 빌드를 한 작업씩 실행.
+        if os.name == "nt":
+            builder = ocp_get_default_cmake_builder()
+            builder.generator = os.environ.get("CMAKE_GENERATOR", "Visual Studio 18 2026")
+            builder.additional_cmake_options = ""
+            # A single compiler job avoids MSBuild failures on this laptop.
+            def build_serially():
+                return 'cmake --build "' + builder._build_dir + '" --config Release --parallel 1'
+            builder.get_cmd2_build = build_serially
+            self.solver = AcadosOcpSolver(
+                ocp, json_file=str(export_dir / (model.name + ".json")),
+                cmake_builder=builder,
+                generate=not reuse, build=not reuse,
+            )
         else:
-            self.model.ub = np.concatenate(
-                (self.state_ub, [self.state_ub[self.zvars.index('s')]], self.input_ub, self.input_ub))  # [x, u, u_prev]
-            self.model.lb = np.concatenate(
-                (self.state_lb, [self.state_lb[self.zvars.index('s')]], self.input_lb, self.input_lb))  # [x, u, u_prev]
-
-        # Put initial condition on all state variables x
-        self.model.xinitidx = list(np.arange(self.n)) + list(
-            np.arange(self.n + self.d, self.n + self.d + self.d))  # x, u_prev
-        # Set solver options
-        self.options = forcespro.CodeOptions(self.solver_name)
-        self.options.maxit = 400
-        self.options.overwrite = True
-        self.options.printlevel = 0
-        self.options.optlevel = self.optlevel
-        self.options.BuildSimulinkBlock = False
-        self.options.cleanup = True
-        self.options.platform = 'Generic'
-        self.options.gnu = True
-        self.options.sse = True
-        self.options.noVariableElimination = False
-        # self.options.parallel = 1
-
-        self.options.nlp.linear_solver = 'symm_indefinite'
-        self.options.nlp.stack_parambounds = True
-        self.options.nlp.TolStat = 1e-4
-        self.options.nlp.TolEq = 1e-4
-        self.options.nlp.TolIneq = 1e-4
-        self.options.nlp.TolComp = 1e-4
-        self.options.accuracy.ineq = 1e-4
-        self.options.accuracy.eq = 1e-4
-        self.options.accuracy.mu = 1e-4
-        self.options.accuracy.rdgap = 1e-4
-        self.options.solvemethod = 'PDIP_NLP'
-
-        # Creates code for symbolic model formulation given above, then contacts server to generate new solver
-        self.model.generate_solver(self.options)
-        self.install_dir = self.install()  # install the model to ~/.mpclab_controllers
-        # Copy solver config.
-        pickle_write([self.control_params, self.track_name], os.path.join(self.install_dir, 'params.pkl'))
-        self.solver = forcespro.nlp.Solver.from_directory(self.install_dir)
+            self.solver = AcadosOcpSolver(
+                ocp, json_file=str(export_dir / (model.name + ".json")),
+                generate=not reuse, build=not reuse,
+            )
+        self._solver_cache[cache_key] = (self.solver, self._stage_dynamics)
 
     def aggressive_blocking_policy(self, ego_state: VehicleState, tv_state: VehicleState,
                                    tv_prediction: VehiclePrediction = None):

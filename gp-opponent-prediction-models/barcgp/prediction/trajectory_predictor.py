@@ -22,7 +22,7 @@ from barcgp.common.tracks.radius_arclength_track import RadiusArclengthTrack
 from barcgp.h2h_configs import nl_mpc_params, N
 from barcgp.dynamics.models.model_types import DynamicBicycleConfig
 from barcgp.simulation.dynamics_simulator import DynamicsSimulator
-from barcgp.controllers.NL_MPC import NL_MPC
+# 2026-12-07 coursework용 수정: 사용하지 않는 NL_MPC import를 제거해 없는 모듈을 불러오는 오류 방지.
 from barcgp.controllers.utils.controllerTypes import *
 
 

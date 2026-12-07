@@ -13,6 +13,14 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+# 2026-12-07 coursework용 수정: source_codes를 import하기 전에 프로젝트 경로를 먼저 등록.
+# Make the sibling source_codes package available for direct script execution.
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO = SCRIPT_DIR.parent
+WORKSPACE = REPO.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(WORKSPACE))
+
 import torch
 from torch.utils.data import DataLoader
 from source_codes.representation import Representation
@@ -23,15 +31,9 @@ from barcgp.mdn_config import MDN_HISTORY, MDN_HORIZON
 from barcgp.common.utils.file_utils import gp_dir, train_dir
 
 # 폴더 관리 위한 경로 추가
-SCRIPT_DIR = Path(__file__).resolve().parent
-REPO = SCRIPT_DIR.parent
-WORKSPACE = REPO.parent
-sys.path.insert(0, str(REPO))
-sys.path.insert(0, str(WORKSPACE))
-
-
 #* Hyperparameters for training
-DATA_DIR = Path(train_dir)
+# 2026-12-07 coursework용 수정: 이번 acados 시뮬레이션으로 생성·검사한 데이터 풀을 학습 입력으로 사용.
+DATA_DIR = Path(train_dir) / "acados_pool_v1"
 CHECKPOINT_PATH = Path(gp_dir) / "mdn_checkpoint.pt"
 EPOCHS = 20
 BATCH_SIZE = 64
