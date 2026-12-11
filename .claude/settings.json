@@ -1,8 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(python3 -c \"import importlib.util as u; [print\\(n, bool\\(u.find_spec\\(n\\)\\)\\) for n in ['frenetix','commonroad','commonroad_route_planner','casadi','forcespro','cvxpy','numpy','torch']]\")",
-      "Bash(pip list *)"
-    ]
-  }
-}

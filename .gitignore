@@ -5,3 +5,17 @@ __pycache__/
 *.pyo
 checkpoints/
 data/
+
+# Local-only files excluded from the public coursework repository
+/.claude/
+/work/nll-steps.html
+/gp-opponent-prediction-models/mpcc_h2h_ego/
+/source_codes/action.py
+/source_codes/train_decision.py
+/source_codes/env.py
+/source_codes/common/
+/source_codes/dynamics/
+/source_codes/simulation/
+/source_codes/ckpt/
+/source_codes/data/
+/checkpoints/
